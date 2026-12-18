@@ -50,3 +50,21 @@ variable "log_retention_days" {
   type        = number
   default     = 14
 }
+
+variable "terraform_version" {
+  description = "夜間 destroy で使う Terraform のバージョン（GitHub Actions と合わせる）"
+  type        = string
+  default     = "1.17.3"
+}
+
+variable "nightly_destroy_schedule" {
+  description = "夜間 destroy の時刻（日本時間）。cron(分 時 日 月 曜日 年)"
+  type        = string
+  default     = "cron(0 0 * * ? *)" # 毎日 0:00
+}
+
+variable "nightly_destroy_enabled" {
+  description = "夜間 destroy を動かすか（一時的に止めたいときは false）"
+  type        = bool
+  default     = true
+}

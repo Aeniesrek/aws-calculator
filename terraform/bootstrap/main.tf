@@ -1,7 +1,7 @@
 # =============================================================================
 # bootstrap：最初に1回だけ手元PCから実行する「土台」
 #   - 壊さない（destroyしない）リソースだけを置く
-#   - Terraform状態保存用S3 / ECR / DynamoDB(履歴データ) / ログ / IAMロール / 予算アラート
+#   - Terraform状態保存用S3 / ECR / DynamoDB(履歴データ) / ログ / IAMロール / 夜間destroy / 予算アラート
 #   - 状態ファイルは、ここで作る S3 に保存する（初回だけ手元に作り、あとで S3 へ移す。README 参照）
 # =============================================================================
 
@@ -427,6 +427,226 @@ resource "aws_iam_role_policy" "github_plan_deny_data" {
   name   = "deny-data-reads"
   role   = aws_iam_role.github_plan.id
   policy = data.aws_iam_policy_document.github_plan_deny_data.json
+}
+
+# -----------------------------------------------------------------------------
+# 夜間の自動 destroy（AWS 側で実行）
+#   毎晩決まった時刻に、AWS の時刻指定（EventBridge Scheduler）が CodeBuild を起動し、
+#   CodeBuild が main のコードを取ってきて「terraform destroy」を実行する。
+#
+#   なぜ GitHub ではなく AWS で？
+#     GitHub の予約実行は、数時間遅れたり、公開リポジトリで60日間更新がないと自動で止まったりする。
+#     止まると ALB とコンテナが動き続けて課金が続くので、確実に動く AWS 側に任せる。
+#   失敗したら、予算アラートと同じアドレスにメールが届く。
+# -----------------------------------------------------------------------------
+locals {
+  nightly_destroy_name = "${var.project}-nightly-destroy"
+}
+
+# CodeBuild の実行記録（日誌）。
+resource "aws_cloudwatch_log_group" "nightly_destroy" {
+  name              = "/codebuild/${local.nightly_destroy_name}"
+  retention_in_days = var.log_retention_days
+}
+
+# CodeBuild 用の社員証。
+data "aws_iam_policy_document" "codebuild_assume" {
+  statement {
+    actions = ["sts:AssumeRole"]
+    principals {
+      type        = "Service"
+      identifiers = ["codebuild.amazonaws.com"]
+    }
+  }
+}
+
+resource "aws_iam_role" "nightly_destroy" {
+  name               = local.nightly_destroy_name
+  assume_role_policy = data.aws_iam_policy_document.codebuild_assume.json
+}
+
+# できることは GitHub のデプロイ用と同じ（電卓アプリを建てる・壊すのに必要な操作だけ）。
+resource "aws_iam_role_policy" "nightly_destroy_app" {
+  name   = "destroy-app-layer"
+  role   = aws_iam_role.nightly_destroy.id
+  policy = data.aws_iam_policy_document.github_deploy.json
+}
+
+# 加えて、自分の日誌を書く権限。
+resource "aws_iam_role_policy" "nightly_destroy_logs" {
+  name = "write-own-logs"
+  role = aws_iam_role.nightly_destroy.id
+  policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [{
+      Effect   = "Allow"
+      Action   = ["logs:CreateLogStream", "logs:PutLogEvents"]
+      Resource = "${aws_cloudwatch_log_group.nightly_destroy.arn}:*"
+    }]
+  })
+}
+
+# CodeBuild ＝ AWS が用意する「使い捨てのパソコン」で、決まった手順（buildspec）を実行するサービス。
+#   使った分（分単位）だけ課金。毎晩数分なので、月に数十円程度。
+resource "aws_codebuild_project" "nightly_destroy" {
+  name          = local.nightly_destroy_name
+  description   = "毎晩 prod のアプリ層を terraform destroy する（課金停止の保険）"
+  service_role  = aws_iam_role.nightly_destroy.arn
+  build_timeout = 30 # 分。これを超えたら失敗扱い
+
+  artifacts {
+    type = "NO_ARTIFACTS" # 成果物は作らない
+  }
+
+  environment {
+    compute_type = "BUILD_GENERAL1_SMALL" # 一番小さい（安い）パソコン
+    image        = "aws/codebuild/amazonlinux-x86_64-standard:5.0"
+    type         = "LINUX_CONTAINER"
+  }
+
+  logs_config {
+    cloudwatch_logs {
+      group_name = aws_cloudwatch_log_group.nightly_destroy.name
+    }
+  }
+
+  # 実行する手順。Terraform を公式サイトから取ってきて（改ざんがないか確認してから）、
+  # main ブランチのコードで destroy する。
+  #   -lock-timeout=15m ＝ GitHub のデプロイ中なら、終わるまで最大15分待ってから片付ける。
+  source {
+    type      = "NO_SOURCE"
+    buildspec = <<-EOT
+      version: 0.2
+      phases:
+        install:
+          commands:
+            - curl -fsSL -o terraform.zip https://releases.hashicorp.com/terraform/${var.terraform_version}/terraform_${var.terraform_version}_linux_amd64.zip
+            - curl -fsSL -o SHA256SUMS https://releases.hashicorp.com/terraform/${var.terraform_version}/terraform_${var.terraform_version}_SHA256SUMS
+            - grep "_linux_amd64.zip" SHA256SUMS | sed "s/terraform_.*_linux_amd64.zip/terraform.zip/" | sha256sum -c -
+            - unzip -o terraform.zip -d /usr/local/bin
+        build:
+          commands:
+            - git clone --depth 1 --branch main https://github.com/${var.github_repo}.git src
+            - cd src/terraform/envs/prod
+            - terraform init -input=false -backend-config="bucket=${aws_s3_bucket.tfstate.bucket}"
+            - terraform destroy -auto-approve -input=false -lock-timeout=15m -var "image_tag=unused"
+    EOT
+  }
+}
+
+# 時刻指定（EventBridge Scheduler）用の社員証。CodeBuild を起動することだけできる。
+data "aws_iam_policy_document" "scheduler_assume" {
+  statement {
+    actions = ["sts:AssumeRole"]
+    principals {
+      type        = "Service"
+      identifiers = ["scheduler.amazonaws.com"]
+    }
+  }
+}
+
+resource "aws_iam_role" "nightly_destroy_scheduler" {
+  name               = "${local.nightly_destroy_name}-scheduler"
+  assume_role_policy = data.aws_iam_policy_document.scheduler_assume.json
+}
+
+resource "aws_iam_role_policy" "nightly_destroy_scheduler" {
+  name = "start-nightly-destroy"
+  role = aws_iam_role.nightly_destroy_scheduler.id
+  policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [{
+      Effect   = "Allow"
+      Action   = "codebuild:StartBuild"
+      Resource = aws_codebuild_project.nightly_destroy.arn
+    }]
+  })
+}
+
+# 毎晩の時刻指定。schedule_expression_timezone で、日本時間のまま書ける。
+#   cron(分 時 日 月 曜日 年)。? は「指定しない」、* は「毎」。
+resource "aws_scheduler_schedule" "nightly_destroy" {
+  name                         = local.nightly_destroy_name
+  schedule_expression          = var.nightly_destroy_schedule
+  schedule_expression_timezone = "Asia/Tokyo"
+  state                        = var.nightly_destroy_enabled ? "ENABLED" : "DISABLED"
+
+  flexible_time_window {
+    mode = "OFF" # 時刻ぴったりに動かす
+  }
+
+  # 起動する相手：CodeBuild の StartBuild（AWS の操作を直接呼び出す「ユニバーサルターゲット」）
+  target {
+    arn      = "arn:aws:scheduler:::aws-sdk:codebuild:startBuild"
+    role_arn = aws_iam_role.nightly_destroy_scheduler.arn
+    input    = jsonencode({ ProjectName = aws_codebuild_project.nightly_destroy.name })
+
+    retry_policy {
+      maximum_retry_attempts       = 3
+      maximum_event_age_in_seconds = 3600
+    }
+  }
+}
+
+# 失敗したときのメール通知。
+#   SNS ＝ メールなどで知らせてくれるサービス。最初に「購読の確認」メールが届くので、リンクを押して有効にする。
+resource "aws_sns_topic" "alerts" {
+  name = "${var.project}-alerts"
+}
+
+resource "aws_sns_topic_subscription" "alerts_email" {
+  topic_arn = aws_sns_topic.alerts.arn
+  protocol  = "email"
+  endpoint  = var.budget_email
+}
+
+# 「夜間 destroy の CodeBuild が失敗・中断・時間切れになった」というできごとを拾うルール。
+resource "aws_cloudwatch_event_rule" "nightly_destroy_failed" {
+  name = "${local.nightly_destroy_name}-failed"
+  event_pattern = jsonencode({
+    source        = ["aws.codebuild"]
+    "detail-type" = ["CodeBuild Build State Change"]
+    detail = {
+      "build-status" = ["FAILED", "FAULT", "STOPPED", "TIMED_OUT"]
+      "project-name" = [aws_codebuild_project.nightly_destroy.name]
+    }
+  })
+}
+
+resource "aws_cloudwatch_event_target" "nightly_destroy_failed" {
+  rule = aws_cloudwatch_event_rule.nightly_destroy_failed.name
+  arn  = aws_sns_topic.alerts.arn
+
+  # メールの本文を読みやすい1文にする。<status> などに、できごとの中身が入る。
+  input_transformer {
+    input_paths = {
+      status = "$.detail.build-status"
+      build  = "$.detail.build-id"
+    }
+    input_template = "\"【${var.project}】夜間の自動destroyが失敗しました（<status>）。prod が動いたままの可能性があります。CodeBuild のログを確認するか、GitHub の Destroy (prod) を手動で実行してください。ビルドID: <build>\""
+  }
+}
+
+# EventBridge が SNS にメールを頼めるよう許可する。
+data "aws_iam_policy_document" "alerts_topic" {
+  statement {
+    actions   = ["sns:Publish"]
+    resources = [aws_sns_topic.alerts.arn]
+    principals {
+      type        = "Service"
+      identifiers = ["events.amazonaws.com"]
+    }
+    condition {
+      test     = "ArnEquals"
+      variable = "aws:SourceArn"
+      values   = [aws_cloudwatch_event_rule.nightly_destroy_failed.arn]
+    }
+  }
+}
+
+resource "aws_sns_topic_policy" "alerts" {
+  arn    = aws_sns_topic.alerts.arn
+  policy = data.aws_iam_policy_document.alerts_topic.json
 }
 
 # -----------------------------------------------------------------------------

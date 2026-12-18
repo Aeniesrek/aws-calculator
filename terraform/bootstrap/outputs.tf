@@ -26,3 +26,8 @@ output "history_tables" {
 output "log_groups" {
   value = { for k, g in aws_cloudwatch_log_group.app : k => g.name }
 }
+
+output "nightly_destroy_project" {
+  description = "夜間 destroy の CodeBuild プロジェクト名（手動で試すとき: aws codebuild start-build --project-name <この値>）"
+  value       = aws_codebuild_project.nightly_destroy.name
+}

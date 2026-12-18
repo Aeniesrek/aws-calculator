@@ -1,20 +1,17 @@
-# 課金を止めるため、アプリ層（VPC/ALB/ECS）を削除する
-#   - 毎晩 0:00 (JST) に自動実行（消し忘れ防止）
-#   - Actions画面の「Run workflow」で手動実行も可
+# 課金を止めるため、アプリ層（VPC/ALB/ECS）を「今すぐ」削除する（手動実行用）
+#   - Actions画面の「Run workflow」で実行する
+#   - 毎晩 0:00 (JST) の自動削除は、GitHub ではなく AWS 側（EventBridge Scheduler + CodeBuild）で行う
+#     （GitHub の予約実行は遅れたり、60日更新がないと止まったりするため。terraform/bootstrap/main.tf 参照）
 # ECR のイメージと DynamoDB の履歴データは bootstrap 層にあるので消えない
 #
-# 【schedule の落とし穴と対策】
-#   GitHub の予約実行（schedule）は、必ず「既定ブランチ」（このリポジトリでは develop）で動く。
+# 【main 以外から実行したとき】
+#   「Run workflow」の画面では、既定ブランチ（このリポジトリでは develop）が最初から選ばれている。
 #   一方、AWS の入館条件は「main ブランチからだけ」許可している（develop のコードに AWS の権限を渡さないため）。
-#   そこで develop で起動した場合は、AWS には触らず「main でこのワークフローを動かして」と頼む（relay）だけにする。
+#   そこで main 以外で起動した場合は、AWS には触らず「main でこのワークフローを動かして」と頼む（relay）だけにする。
 #   ※ GITHUB_TOKEN による workflow_dispatch は、例外的に新しい実行を起こせる（GitHub の仕様）。
 name: Destroy (prod)
 
 on:
-  schedule:
-    # cron ＝ 時刻の指定方法。左から「分 時 日 月 曜日」、* は「毎」。時刻は世界標準時（UTC）。
-    # ※ GitHub の予約実行は数時間遅れることがある。また公開リポジトリでは、60日間更新がないと自動で止まる。
-    - cron: "0 15 * * *" # UTC 15:00 = JST 0:00
   workflow_dispatch:
 
 permissions:

@@ -1,7 +1,7 @@
 # terraform/envs/prod/ — 毎日作っては片付ける「お店」
 
 電卓アプリを実際に動かす設備です。**動いている時間だけ料金がかかる**ので、
-GitHub Actions が必要なときに作り（deploy）、毎晩0時に壊します（destroy）。
+GitHub Actions が必要なときに作り（deploy）、毎晩0時に AWS 側の CodeBuild が壊します（destroy）。
 
 ## 作るもの
 
