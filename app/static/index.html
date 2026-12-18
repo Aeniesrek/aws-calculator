@@ -1,0 +1,37 @@
+<!doctype html>
+<html lang="ja">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>AWS Calculator</title>
+  <link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+  <main class="wrap">
+    <h1>AWS Calculator</h1>
+    <section class="calc">
+      <input id="display" class="display" type="text" inputmode="decimal"
+             autocomplete="off" placeholder="0" aria-label="計算式">
+      <p id="error" class="error" role="alert"></p>
+      <div class="keys">
+        <button data-key="(">(</button><button data-key=")">)</button>
+        <button id="btn-clear" class="op">C</button><button data-key="/" class="op">÷</button>
+        <button data-key="7">7</button><button data-key="8">8</button>
+        <button data-key="9">9</button><button data-key="*" class="op">×</button>
+        <button data-key="4">4</button><button data-key="5">5</button>
+        <button data-key="6">6</button><button data-key="-" class="op">−</button>
+        <button data-key="1">1</button><button data-key="2">2</button>
+        <button data-key="3">3</button><button data-key="+" class="op">+</button>
+        <button data-key="0" class="wide">0</button><button data-key=".">.</button>
+        <button id="btn-equals" class="eq">=</button>
+      </div>
+    </section>
+    <section class="history">
+      <h2>計算履歴</h2>
+      <ul id="history"></ul>
+    </section>
+    <footer id="version"></footer>
+  </main>
+  <script src="/static/app.js"></script>
+</body>
+</html>

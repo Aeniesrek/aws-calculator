@@ -1,0 +1,45 @@
+# 課金を止めるため、アプリ層（VPC/ALB/ECS）を削除する
+#   - 毎晩 0:00 (JST) に自動実行（消し忘れ防止）
+#   - Actions画面の「Run workflow」で手動実行も可
+# ECR のイメージと DynamoDB の履歴データは bootstrap 層にあるので消えない
+name: Destroy (prod)
+
+on:
+  schedule:
+    - cron: "0 15 * * *" # UTC 15:00 = JST 0:00
+  workflow_dispatch:
+
+concurrency:
+  group: prod-infra
+  cancel-in-progress: false
+
+permissions:
+  id-token: write
+  contents: read
+
+env:
+  AWS_REGION: ap-northeast-1
+  TF_DIR: terraform/envs/prod
+
+jobs:
+  destroy:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Configure AWS credentials (OIDC)
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ vars.AWS_ROLE_ARN }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - uses: hashicorp/setup-terraform@v3
+
+      - name: Terraform init
+        run: terraform -chdir=$TF_DIR init -input=false -backend-config="bucket=${{ vars.TF_STATE_BUCKET }}"
+
+      - name: Terraform destroy
+        # image_tag はdestroyでは使わないのでダミー値
+        run: terraform -chdir=$TF_DIR destroy -auto-approve -input=false -var "image_tag=unused"
+
+      - run: echo "### 🧹 prod のアプリ層を削除しました（課金停止）" >> "$GITHUB_STEP_SUMMARY"

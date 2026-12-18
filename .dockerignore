@@ -1,0 +1,7 @@
+.git
+.github
+.venv
+terraform
+tests
+**/__pycache__
+*.md
