@@ -45,11 +45,14 @@ BASE_URL=http://127.0.0.1:8000 pytest tests/e2e   # ブラウザテスト
 
 ## 初回セットアップ（1回だけ）
 
-1. 手元のAWS CLIにログインする（管理者権限のユーザー）
+1. 手元のAWS CLIにログインする（IAM Identity Center＝一時認証。アクセスキーは作らない）
    ```bash
-   aws login                     # または aws configure
-   aws sts get-caller-identity   # ログインできたか確認
+   aws configure sso                                   # 初回のみ。profile名は calc-admin
+   aws sso login --profile calc-admin                  # 2回目以降はこれだけ
+   export AWS_PROFILE=calc-admin                       # PowerShellなら $env:AWS_PROFILE="calc-admin"
+   aws sts get-caller-identity                         # ログインできたか確認
    ```
+   ※ 権限は許可セット `AdministratorAccess`。CI/CD は GitHub OIDC ロールを使うためキー不要。
 2. bootstrap層を作成する
    ```bash
    cd terraform/bootstrap
