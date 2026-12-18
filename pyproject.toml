@@ -9,3 +9,7 @@ target-version = "py312"
 
 [tool.ruff.lint]
 select = ["E", "F", "I", "B", "UP"]
+
+[tool.ruff.lint.per-file-ignores]
+# 構成図生成スクリプトはHTML/SVGの長い行を含むため行長のみ除外
+"docs/*.py" = ["E501"]

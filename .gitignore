@@ -12,3 +12,6 @@ crash.log
 *.auto.tfvars
 terraform.tfvars
 .terraform.lock.hcl.bak
+
+# AWS公式アイコン素材（再配布しない。構成図生成時に自動DL）
+docs/vendor/
