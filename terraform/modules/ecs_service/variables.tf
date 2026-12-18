@@ -1,3 +1,5 @@
+# この部品への入力（関数でいう引数）。default があるものは、指定しなければその値が使われる。
+
 variable "region" {
   description = "ログ出力先のリージョン"
   type        = string
@@ -80,7 +82,7 @@ variable "task_role_arn" {
   type = string
 }
 
-variable "log_retention_days" {
-  type    = number
-  default = 7
+variable "log_group_name" {
+  description = "ログの送り先（bootstrap で作った CloudWatch Logs のロググループ名）"
+  type        = string
 }

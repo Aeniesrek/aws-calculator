@@ -10,5 +10,10 @@ __pycache__/
 *.tfplan
 crash.log
 *.auto.tfvars
+override.tf
+*_override.tf
 terraform.tfvars
 .terraform.lock.hcl.bak
+
+# AWS公式アイコン素材（再配布しない。構成図生成時に自動DL）
+docs/vendor/
