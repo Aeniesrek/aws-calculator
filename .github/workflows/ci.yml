@@ -19,9 +19,9 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       # リポジトリのコードを、このパソコンにダウンロードする。
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       # Python 3.12 を用意する。cache: pip ＝ ライブラリを保存しておき、次回から速くする。
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.12"
           cache: pip
@@ -39,8 +39,10 @@ jobs:
   terraform-check:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: hashicorp/setup-terraform@v3
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: hashicorp/setup-terraform@dfe3c3f87815947d99a8997f908cb6525fc44e9e # v4.0.1
+        with:
+          terraform_version: 1.17.3 # 手元と同じバージョンに固定（勝手に上がらないように）
       # 書き方がそろっているか確認する（-check ＝ 直さずに、ズレがあれば失敗にする）。
       - name: Format check
         run: terraform fmt -check -recursive terraform
@@ -58,6 +60,6 @@ jobs:
   docker-build:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Build image (push しない)
         run: docker build -t aws-calc:ci .

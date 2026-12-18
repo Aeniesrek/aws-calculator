@@ -2,23 +2,22 @@
 #   - 毎晩 0:00 (JST) に自動実行（消し忘れ防止）
 #   - Actions画面の「Run workflow」で手動実行も可
 # ECR のイメージと DynamoDB の履歴データは bootstrap 層にあるので消えない
+#
+# 【schedule の落とし穴と対策】
+#   GitHub の予約実行（schedule）は、必ず「既定ブランチ」（このリポジトリでは develop）で動く。
+#   一方、AWS の入館条件は「main ブランチからだけ」許可している（develop のコードに AWS の権限を渡さないため）。
+#   そこで develop で起動した場合は、AWS には触らず「main でこのワークフローを動かして」と頼む（relay）だけにする。
+#   ※ GITHUB_TOKEN による workflow_dispatch は、例外的に新しい実行を起こせる（GitHub の仕様）。
 name: Destroy (prod)
 
-# いつ動くか：毎晩決まった時刻、または手動。
 on:
   schedule:
     # cron ＝ 時刻の指定方法。左から「分 時 日 月 曜日」、* は「毎」。時刻は世界標準時（UTC）。
-    # ※ GitHub の予約実行は遅れることがある。また公開リポジトリでは、60日間更新がないと自動で止まる。
+    # ※ GitHub の予約実行は数時間遅れることがある。また公開リポジトリでは、60日間更新がないと自動で止まる。
     - cron: "0 15 * * *" # UTC 15:00 = JST 0:00
   workflow_dispatch:
 
-# deploy と同じグループ。deploy の途中なら、終わるのを待ってから片付ける。
-concurrency:
-  group: prod-infra
-  cancel-in-progress: false
-
 permissions:
-  id-token: write
   contents: read
 
 env:
@@ -26,19 +25,44 @@ env:
   TF_DIR: terraform/envs/prod
 
 jobs:
-  destroy:
+  # 【main 以外で起動したとき】main での実行を依頼するだけ（AWS には入らない）
+  relay:
+    if: github.ref != 'refs/heads/main'
     runs-on: ubuntu-latest
+    permissions:
+      actions: write # ワークフローを起動するための権限
     steps:
-      - uses: actions/checkout@v4
+      - name: Dispatch destroy on main
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh workflow run destroy.yml --repo "${{ github.repository }}" --ref main
+          echo "### ↪️ main ブランチで Destroy (prod) を起動しました" >> "$GITHUB_STEP_SUMMARY"
+
+  # 【main で起動したとき】実際に削除する
+  destroy:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    # deploy と同じグループ。deploy の途中なら、終わるのを待ってから片付ける。
+    concurrency:
+      group: prod-infra
+      cancel-in-progress: false
+    permissions:
+      id-token: write # AWS に入るための入館証（OIDC トークン）の発行を許可する
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       # deploy と同じく、入館証で AWS に入る。
       - name: Configure AWS credentials (OIDC)
-        uses: aws-actions/configure-aws-credentials@v4
+        uses: aws-actions/configure-aws-credentials@789683517d297d8e6dae7a179e3ab5483a61a739 # v6.3.3
         with:
           role-to-assume: ${{ vars.AWS_ROLE_ARN }}
           aws-region: ${{ env.AWS_REGION }}
 
-      - uses: hashicorp/setup-terraform@v3
+      - uses: hashicorp/setup-terraform@dfe3c3f87815947d99a8997f908cb6525fc44e9e # v4.0.1
+        with:
+          terraform_version: 1.17.3
 
       # prod の台帳（S3）につなぐ。
       - name: Terraform init
