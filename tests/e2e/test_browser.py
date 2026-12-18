@@ -4,6 +4,11 @@
 例: BASE_URL=http://xxxx.ap-northeast-1.elb.amazonaws.com pytest tests/e2e
 """
 
+# E2E（End to End ＝ 端から端まで）テスト。
+# 本物の Chrome をロボットが操作し、人間と同じようにボタンを押して結果を確かめる。
+# ブラウザ → ALB → コンテナ → DynamoDB まで全部がつながっているかを確認できる。
+# ※ 本番の DynamoDB に、テストで計算した履歴が書き込まれる点に注意（30日で自動削除される）。
+
 import os
 import uuid
 
@@ -15,14 +20,16 @@ from selenium.webdriver.support.ui import WebDriverWait
 
 BASE_URL = os.getenv("BASE_URL")
 
+# BASE_URL が設定されていなければ、このファイルのテストを全部スキップする。
 pytestmark = pytest.mark.skipif(not BASE_URL, reason="BASE_URL が未設定")
 
 
+# 準備（fixture）：Chrome を起動してテストに渡し、終わったら閉じる。
 @pytest.fixture
 def driver():
     options = webdriver.ChromeOptions()
-    options.add_argument("--headless=new")
-    options.add_argument("--no-sandbox")
+    options.add_argument("--headless=new")  # 画面を出さずに動かす（GitHub Actions には画面がないため）
+    options.add_argument("--no-sandbox")  # CI の環境で Chrome を動かすためのおまじない
     options.add_argument("--window-size=1280,900")
     # 証明書なし(HTTP)のALBでも開けるよう、ChromeのHTTPS優先モードを無効化する。
     # 有効だとHTTPサイトの前に警告画面が挟まり、titleが空・要素が見つからない状態になる。
@@ -32,21 +39,26 @@ def driver():
         "HttpsFirstModeV2ForEngagedSites"
     )
     d = webdriver.Chrome(options=options)
-    d.implicitly_wait(5)
+    # 待ち方は WebDriverWait（明示的な待ち）に統一する。
+    # implicitly_wait（暗黙の待ち）と混ぜると、待ち時間が読めなくなるため Selenium 公式でも非推奨。
     yield d
     d.quit()
 
 
+# 文字列の1文字ずつ、対応する電卓ボタン（data-key="1" など）をクリックする補助関数。
 def click_keys(driver, keys: str):
     for k in keys:
         driver.find_element(By.CSS_SELECTOR, f'[data-key="{k}"]').click()
 
 
+# ページが開けて、タイトルが正しいこと。
 def test_page_loads(driver):
     driver.get(BASE_URL)
     assert "AWS Calculator" in driver.title
 
 
+# ボタンで 12+30 と押して = を押すと、表示が 42 になること。
+# WebDriverWait ＝ 条件を満たすまで最大10秒待つ（サーバーの返事を待つため）。
 def test_calculate_with_buttons(driver):
     driver.get(BASE_URL)
     click_keys(driver, "12+30")
@@ -60,16 +72,18 @@ def test_history_is_recorded(driver):
     """入力した式がDBに記録され、履歴に表示されること。"""
     driver.get(BASE_URL)
     # 他のテスト実行と区別できるユニークな式にする
+    # （100000〜999999 のランダムな数 + 1。前回のテストの履歴と見分けるため）
     n = int(uuid.uuid4().int % 900000) + 100000
     expression = f"{n}+1"
     display = driver.find_element(By.ID, "display")
-    display.send_keys(expression)
+    display.send_keys(expression)  # キーボードで入力
     driver.find_element(By.ID, "btn-equals").click()
     WebDriverWait(driver, 10).until(
         EC.text_to_be_present_in_element((By.ID, "history"), f"{expression} = {n + 1}")
     )
 
 
+# 1/0 を計算すると、エラー欄に「0で割る」と表示されること。
 def test_error_message(driver):
     driver.get(BASE_URL)
     driver.find_element(By.ID, "display").send_keys("1/0")

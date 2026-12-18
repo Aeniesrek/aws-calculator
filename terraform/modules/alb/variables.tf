@@ -1,3 +1,5 @@
+# この部品への入力（関数でいう引数）。
+
 variable "name" {
   type = string
 }
@@ -11,11 +13,13 @@ variable "subnet_ids" {
   type        = list(string)
 }
 
+# コンテナが待ち受けている番号（Dockerfile の EXPOSE 8000 と合わせる）。
 variable "target_port" {
   type    = number
   default = 8000
 }
 
+# 「元気？」と聞きに行く URL（app/main.py の /health）。
 variable "health_check_path" {
   type    = string
   default = "/health"

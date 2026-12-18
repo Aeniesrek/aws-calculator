@@ -1,7 +1,10 @@
+# この部品の出力（関数でいう戻り値）。
+
 output "dns_name" {
   value = aws_lb.this.dns_name
 }
 
+# アプリの URL。証明書があれば https、なければ http で始まる（条件 ? 真のとき : 偽のとき）。
 output "url" {
   value = "${var.certificate_arn != null ? "https" : "http"}://${aws_lb.this.dns_name}"
 }

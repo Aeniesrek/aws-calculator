@@ -1,72 +1,108 @@
 # main ブランチ：テスト → イメージ作成 → AWSへデプロイ → ブラウザテスト（Selenium）
+#   → ブラウザテストに失敗したら、1つ前のバージョンに自動で戻す（ロールバック）
 # 手動実行（Actions画面の「Run workflow」）で、destroy後の再起動にも使える
 name: Deploy (prod)
 
+# いつ動くか：main に push したとき、または Actions 画面の「Run workflow」ボタンを押したとき。
 on:
   push:
     branches: [main]
   workflow_dispatch:
 
+# 同じグループ（prod-infra）は1つずつ順番に動かす。
+# deploy と destroy が同時に動いて、台帳や設備が壊れるのを防ぐ。
 concurrency:
   group: prod-infra # deploy と destroy が同時に走らないようにする
   cancel-in-progress: false
 
+# id-token: write ＝ AWS に入るための入館証（OIDC トークン）の発行を許可する。
 permissions:
   id-token: write # OIDC で AWS に入るため
   contents: read
 
+# このワークフロー全体で使う変数。
 env:
   AWS_REGION: ap-northeast-1
   TF_DIR: terraform/envs/prod
+  ECR_REPOSITORY: aws-calc
 
 jobs:
+  # 【仕事1】コード検査とテスト。不合格なら、ここで止まって本番には公開されない。
   unit-test:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.12"
           cache: pip
           cache-dependency-path: requirements-dev.txt
       - run: pip install -r requirements-dev.txt
+      - run: ruff check .
       - run: pytest
 
+  # 【仕事2】AWS へ公開する。needs: unit-test ＝ テストに合格してから動く。
   deploy:
     needs: unit-test
     runs-on: ubuntu-latest
+    # 次の仕事に渡す値：アプリの URL と、公開前に動いていたバージョン（ロールバック用）
     outputs:
       app_url: ${{ steps.out.outputs.app_url }}
+      previous_tag: ${{ steps.prev.outputs.previous_tag }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
+      # 入館証を AWS に見せて、1時間だけ有効な社員証を借りる（パスワードは使わない）。
       - name: Configure AWS credentials (OIDC)
-        uses: aws-actions/configure-aws-credentials@v4
+        uses: aws-actions/configure-aws-credentials@789683517d297d8e6dae7a179e3ab5483a61a739 # v6.3.3
         with:
           role-to-assume: ${{ vars.AWS_ROLE_ARN }}
           aws-region: ${{ env.AWS_REGION }}
 
+      # 倉庫（ECR）にログインする。
       - name: Login to ECR
         id: ecr
-        uses: aws-actions/amazon-ecr-login@v2
+        uses: aws-actions/amazon-ecr-login@4e2d8e39d7a39068ab482ed3757ebcfbe06f5e47 # v2.2.1
 
-      - name: Build & push image
+      # お弁当箱（Docker イメージ）を作って、倉庫に置く。名札（タグ）はコミットID。
+      # 倉庫は「同じタグの上書き禁止（IMMUTABLE）」なので、同じコミットのイメージが既にあれば作らずに使う。
+      # （destroy 後に「Run workflow」で再起動するときは、ここが省略されて速くなる）
+      - name: Build & push image (skip if it already exists)
         env:
-          IMAGE: ${{ steps.ecr.outputs.registry }}/aws-calc:${{ github.sha }}
+          IMAGE: ${{ steps.ecr.outputs.registry }}/${{ env.ECR_REPOSITORY }}:${{ github.sha }}
         run: |
-          docker build --build-arg APP_VERSION=${{ github.sha }} -t "$IMAGE" .
-          docker push "$IMAGE"
+          if aws ecr describe-images --repository-name "$ECR_REPOSITORY" --image-ids imageTag=${{ github.sha }} >/dev/null 2>&1; then
+            echo "イメージ ${{ github.sha }} は倉庫にあるので、ビルドを省略します"
+          else
+            docker build --build-arg APP_VERSION=${{ github.sha }} -t "$IMAGE" .
+            docker push "$IMAGE"
+          fi
 
-      - uses: hashicorp/setup-terraform@v3
+      # Terraform を用意する。terraform_wrapper: false ＝ 出力をそのまま受け取れるようにする設定。
+      - uses: hashicorp/setup-terraform@dfe3c3f87815947d99a8997f908cb6525fc44e9e # v4.0.1
         with:
+          terraform_version: 1.17.3
           terraform_wrapper: false
 
+      # 準備。台帳の置き場所（S3 バケット名）は、リポジトリの変数から渡す。
       - name: Terraform init
         run: terraform -chdir=$TF_DIR init -input=false -backend-config="bucket=${{ vars.TF_STATE_BUCKET }}"
 
+      # 今動いているバージョンを覚えておく（destroy 後で何も動いていなければ空になる）。
+      - name: Remember the current version
+        id: prev
+        run: |
+          prev=$(terraform -chdir=$TF_DIR output -raw image_tag 2>/dev/null || true)
+          if [ "$prev" = "${{ github.sha }}" ]; then prev=""; fi
+          echo "previous_tag=$prev" >> "$GITHUB_OUTPUT"
+          echo "公開前のバージョン: ${prev:-（なし）}"
+
+      # 設計図どおりに建てる・直す。-auto-approve ＝「本当に実行しますか？」の確認を省略する。
+      # -var "image_tag=..." ＝ 今回作ったイメージを使うよう指定する。
       - name: Terraform apply
         run: terraform -chdir=$TF_DIR apply -auto-approve -input=false -var "image_tag=${{ github.sha }}"
 
+      # アプリの URL を取り出し、次の仕事に渡す。Actions の Summary 画面にも表示する。
       - name: Output URL
         id: out
         run: |
@@ -74,17 +110,19 @@ jobs:
           echo "app_url=$url" >> "$GITHUB_OUTPUT"
           echo "### 🚀 デプロイ完了: $url" >> "$GITHUB_STEP_SUMMARY"
 
+  # 【仕事3】公開したアプリを、本物のブラウザで動作確認する。
   e2e-test:
     needs: deploy
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.12"
           cache: pip
           cache-dependency-path: requirements-dev.txt
       - run: pip install -r requirements-dev.txt
+      # アプリが返事をするまで、10秒おきに最大30回（約5分）待つ。
       - name: Wait until the app responds
         run: |
           for i in $(seq 1 30); do
@@ -92,7 +130,47 @@ jobs:
             sleep 10
           done
           echo "アプリが応答しません" && exit 1
+      # Chrome を自動操作するテストを実行する。BASE_URL にアプリの URL を渡す。
       - name: Browser test (Selenium)
         env:
           BASE_URL: ${{ needs.deploy.outputs.app_url }}
         run: pytest tests/e2e -v
+
+  # 【仕事4】ブラウザテストに失敗したときだけ動く：1つ前のバージョンに戻す。
+  #   failure() ＝ 前の仕事のどれかが失敗したとき true。
+  #   1つ前が無い（destroy 直後の初回公開）ときは戻す先がないので、知らせるだけにする。
+  rollback:
+    needs: [deploy, e2e-test]
+    if: failure() && needs.deploy.result == 'success' && needs.e2e-test.result == 'failure'
+    runs-on: ubuntu-latest
+    env:
+      PREVIOUS_TAG: ${{ needs.deploy.outputs.previous_tag }}
+    steps:
+      - name: No previous version
+        if: env.PREVIOUS_TAG == ''
+        run: |
+          echo "### ⚠️ ブラウザテストに失敗しましたが、戻す先のバージョンがありません（destroy 直後の初回公開）" >> "$GITHUB_STEP_SUMMARY"
+          echo "今夜の destroy で片付くまで、このバージョンが動き続けます。必要なら Destroy (prod) を手動で実行してください。" >> "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: env.PREVIOUS_TAG != ''
+
+      - name: Configure AWS credentials (OIDC)
+        if: env.PREVIOUS_TAG != ''
+        uses: aws-actions/configure-aws-credentials@789683517d297d8e6dae7a179e3ab5483a61a739 # v6.3.3
+        with:
+          role-to-assume: ${{ vars.AWS_ROLE_ARN }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - uses: hashicorp/setup-terraform@dfe3c3f87815947d99a8997f908cb6525fc44e9e # v4.0.1
+        if: env.PREVIOUS_TAG != ''
+        with:
+          terraform_version: 1.17.3
+          terraform_wrapper: false
+
+      - name: Roll back to the previous version
+        if: env.PREVIOUS_TAG != ''
+        run: |
+          terraform -chdir=$TF_DIR init -input=false -backend-config="bucket=${{ vars.TF_STATE_BUCKET }}"
+          terraform -chdir=$TF_DIR apply -auto-approve -input=false -var "image_tag=$PREVIOUS_TAG"
+          echo "### ↩️ ブラウザテストに失敗したため、$PREVIOUS_TAG に戻しました" >> "$GITHUB_STEP_SUMMARY"
