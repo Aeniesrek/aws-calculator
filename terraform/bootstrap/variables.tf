@@ -44,3 +44,9 @@ variable "budget_email" {
   description = "予算アラートの通知先メールアドレス"
   type        = string
 }
+
+variable "log_retention_days" {
+  description = "業務日誌（CloudWatch Logs）を残す日数"
+  type        = number
+  default     = 14
+}

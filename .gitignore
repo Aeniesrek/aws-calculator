@@ -10,6 +10,8 @@ __pycache__/
 *.tfplan
 crash.log
 *.auto.tfvars
+override.tf
+*_override.tf
 terraform.tfvars
 .terraform.lock.hcl.bak
 

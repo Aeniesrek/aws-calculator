@@ -10,10 +10,19 @@ output "github_deploy_role_arn" {
   value       = aws_iam_role.github_deploy.arn
 }
 
+output "github_plan_role_arn" {
+  description = "GitHubのRepository variable AWS_PLAN_ROLE_ARN に設定する（PRでのplan表示用）"
+  value       = aws_iam_role.github_plan.arn
+}
+
 output "ecr_repository_url" {
   value = aws_ecr_repository.app.repository_url
 }
 
 output "history_tables" {
   value = { for k, t in aws_dynamodb_table.history : k => t.name }
+}
+
+output "log_groups" {
+  value = { for k, g in aws_cloudwatch_log_group.app : k => g.name }
 }

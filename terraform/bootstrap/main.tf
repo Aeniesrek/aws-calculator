@@ -1,19 +1,29 @@
 # =============================================================================
 # bootstrap：最初に1回だけ手元PCから実行する「土台」
 #   - 壊さない（destroyしない）リソースだけを置く
-#   - Terraform状態保存用S3 / ECR / DynamoDB(履歴データ) / IAMロール / 予算アラート
-#   - 状態ファイルはローカル（terraform.tfstate）に保存される
+#   - Terraform状態保存用S3 / ECR / DynamoDB(履歴データ) / ログ / IAMロール / 予算アラート
+#   - 状態ファイルは、ここで作る S3 に保存する（初回だけ手元に作り、あとで S3 へ移す。README 参照）
 # =============================================================================
 
 # Terraform 自体の設定。使ってよい Terraform のバージョンと、AWS 用の部品（プロバイダ）を指定する。
 #   "~> 6.0" ＝ 6.x の範囲なら OK（勝手に 7.0 にはしない）
 terraform {
-  required_version = ">= 1.10"
+  required_version = ">= 1.10, < 2.0"
   required_providers {
     aws = {
       source  = "hashicorp/aws"
       version = "~> 6.0"
     }
+  }
+
+  # 台帳の置き場所。prod と同じ S3 の、別のファイル（bootstrap/）に置く。
+  # bucket は init 時に -backend-config="bucket=..." で渡す。
+  # ※ 一番最初はこの S3 がまだ無いので、この backend ブロックを一時的に外して作る（README 参照）。
+  backend "s3" {
+    key          = "bootstrap/terraform.tfstate"
+    region       = "ap-northeast-1"
+    encrypt      = true
+    use_lockfile = true
   }
 }
 
@@ -77,10 +87,11 @@ resource "aws_s3_bucket_public_access_block" "tfstate" {
 # ECR（Dockerイメージ置き場）
 # -----------------------------------------------------------------------------
 # name ＝ 倉庫の名前。
-# image_tag_mutability ＝ 同じタグ名でイメージを上書きしてよいか（MUTABLE ＝ してよい）。
+# image_tag_mutability ＝ 同じタグ名でイメージを上書きしてよいか。
+#   IMMUTABLE ＝ 上書き禁止。タグ（コミットID）と中身の対応が、後から変わらないことを保証する。
 resource "aws_ecr_repository" "app" {
   name                 = var.project
-  image_tag_mutability = "MUTABLE"
+  image_tag_mutability = "IMMUTABLE"
 
   image_scanning_configuration {
     scan_on_push = true # 脆弱性の基本スキャン（無料）
@@ -129,6 +140,29 @@ resource "aws_dynamodb_table" "history" {
     name = "sk"
     type = "S"
   }
+
+  # TTL（自動削除）：expires_at の時刻を過ぎた履歴を、DynamoDB が自動で消す（無料）。
+  # アプリは書き込むときに「30日後」を入れている（app/repository.py）。
+  ttl {
+    attribute_name = "expires_at"
+    enabled        = true
+  }
+
+  # PITR（ポイントインタイムリカバリ）：過去35日間の好きな時点に、データを巻き戻せるようにする。
+  point_in_time_recovery {
+    enabled = true
+  }
+}
+
+# -----------------------------------------------------------------------------
+# CloudWatch Logs（業務日誌）— 環境ごとに1つ。
+#   prod 層に置くと毎晩の destroy で日誌まで消えてしまうので、土台側に置く。
+# -----------------------------------------------------------------------------
+resource "aws_cloudwatch_log_group" "app" {
+  for_each = toset(var.environments)
+
+  name              = "/ecs/${var.project}-${each.key}"
+  retention_in_days = var.log_retention_days
 }
 
 # -----------------------------------------------------------------------------
@@ -191,6 +225,15 @@ resource "aws_iam_openid_connect_provider" "github" {
   client_id_list = ["sts.amazonaws.com"]
 }
 
+# GitHub の入館証に書かれる「どこから動いているか（sub）」の先頭部分。
+# GitHubの新形式(immutable subject: owner@ID/repo@ID)と旧形式の両方を受け付ける（どちらも同じリポジトリ）。
+locals {
+  github_subjects = compact([
+    "repo:${var.github_repo}",
+    var.github_repo_immutable == "" ? "" : "repo:${var.github_repo_immutable}",
+  ])
+}
+
 # GitHub 用の社員証を使える条件。
 #   aud ＝ 入館証の宛先が AWS であること
 #   sub ＝ 指定したリポジトリの main ブランチから動いていること（他のリポジトリやブランチは不可）
@@ -207,14 +250,10 @@ data "aws_iam_policy_document" "github_assume" {
       values   = ["sts.amazonaws.com"]
     }
     # mainブランチからの実行だけ許可。
-    # GitHubの新形式(immutable subject: owner@ID/repo@ID)と旧形式の両方を受け付ける（どちらも同じrepo/mainのみ）
     condition {
       test     = "StringEquals"
       variable = "token.actions.githubusercontent.com:sub"
-      values = compact([
-        "repo:${var.github_repo}:ref:refs/heads/main",
-        var.github_repo_immutable == "" ? "" : "repo:${var.github_repo_immutable}:ref:refs/heads/main",
-      ])
+      values   = [for s in local.github_subjects : "${s}:ref:refs/heads/main"]
     }
   }
 }
@@ -226,27 +265,168 @@ resource "aws_iam_role" "github_deploy" {
   max_session_duration = 3600
 }
 
-# IAM以外の操作（VPC/ALB/ECS/ECR/S3…）を許可。IAMロールの作成権限は持たせない
-# ※注意: PowerUserAccess はかなり広い権限（IAM 以外のほぼ何でもできる）。
-#   本格的に運用するなら、必要な操作だけに絞った専用の権限にするのが望ましい。
-resource "aws_iam_role_policy_attachment" "github_poweruser" {
-  role       = aws_iam_role.github_deploy.name
-  policy_arn = "arn:aws:iam::aws:policy/PowerUserAccess"
+# デプロイ用の社員証に許可する操作（最小権限）。
+#   「この電卓アプリを建てる・壊す」のに必要な操作だけを並べる。
+#   以前は PowerUserAccess（IAM 以外ほぼ何でもできる）だったが、
+#   万一 GitHub 側が乗っ取られたときの被害を小さくするため、ここまで絞っている。
+#   できないこと：S3 の他のファイルや bootstrap の台帳に触る、DynamoDB のデータを読む・消す、
+#                 ECR の倉庫自体を消す、IAM の社員証を作る、東京以外のリージョンを使う、など。
+data "aws_iam_policy_document" "github_deploy" {
+  # ① お弁当箱（Docker イメージ）を倉庫（ECR）に置く
+  statement {
+    sid       = "EcrLogin"
+    actions   = ["ecr:GetAuthorizationToken"]
+    resources = ["*"]
+  }
+  statement {
+    sid = "EcrPushToAppRepository"
+    actions = [
+      "ecr:BatchCheckLayerAvailability",
+      "ecr:InitiateLayerUpload",
+      "ecr:UploadLayerPart",
+      "ecr:CompleteLayerUpload",
+      "ecr:PutImage",
+      "ecr:BatchGetImage",
+      "ecr:GetDownloadUrlForLayer",
+      "ecr:DescribeImages",
+      "ecr:DescribeRepositories",
+      "ecr:ListTagsForResource",
+      "ecr:GetLifecyclePolicy",
+      "ecr:GetRepositoryPolicy",
+    ]
+    resources = [aws_ecr_repository.app.arn]
+  }
+
+  # ② 台帳（S3）を読み書きする。各環境のフォルダ（prod/ など）だけ。bootstrap/ には触れない
+  statement {
+    sid       = "TfStateList"
+    actions   = ["s3:ListBucket"]
+    resources = [aws_s3_bucket.tfstate.arn]
+  }
+  statement {
+    sid       = "TfStateReadWrite"
+    actions   = ["s3:GetObject", "s3:PutObject", "s3:DeleteObject"]
+    resources = [for env in var.environments : "${aws_s3_bucket.tfstate.arn}/${env}/*"]
+  }
+
+  # ③ 土台で作った物を参照する（設定を読むだけ。履歴データは読めない）
+  statement {
+    sid       = "DescribeHistoryTables"
+    actions   = ["dynamodb:Describe*", "dynamodb:ListTagsOfResource"]
+    resources = [for t in aws_dynamodb_table.history : t.arn]
+  }
+  # PassRole ＝「コンテナにこの社員証を持たせてよい」という許可。
+  # GitHub は社員証を作ることはできず、bootstrap で作った2枚を渡すことだけできる。
+  statement {
+    sid       = "PassEcsRoles"
+    actions   = ["iam:GetRole", "iam:ListRoleTags", "iam:PassRole"]
+    resources = [aws_iam_role.ecs_execution.arn, aws_iam_role.ecs_task.arn]
+  }
+  # ECS と ALB が初めて使われるときに AWS が自動で作る「サービス用の社員証」だけは、作成を許可する。
+  statement {
+    sid       = "ServiceLinkedRolesForEcsAndElb"
+    actions   = ["iam:CreateServiceLinkedRole"]
+    resources = ["*"]
+    condition {
+      test     = "StringEquals"
+      variable = "iam:AWSServiceName"
+      values   = ["ecs.amazonaws.com", "elasticloadbalancing.amazonaws.com"]
+    }
+  }
+
+  # ④ お店（VPC / ALB / ECS）を建てる・壊す。東京リージョンだけ。
+  #   ec2:*Vpc* のような * は「その文字を含む操作すべて」という意味。
+  statement {
+    sid = "AppLayerInRegion"
+    actions = [
+      "ec2:Describe*",
+      "ec2:*Vpc*",
+      "ec2:*Subnet*",
+      "ec2:*InternetGateway*",
+      "ec2:*RouteTable*",
+      "ec2:*Route",
+      "ec2:*SecurityGroup*",
+      "ec2:CreateTags",
+      "ec2:DeleteTags",
+      "ec2:DeleteNetworkInterface",
+      "elasticloadbalancing:*",
+      "ecs:*",
+    ]
+    resources = ["*"]
+    condition {
+      test     = "StringEquals"
+      variable = "aws:RequestedRegion"
+      values   = [var.region]
+    }
+  }
 }
 
-# PassRole ＝「コンテナにこの社員証を持たせてよい」という許可。
-# GitHub は社員証を作ることはできず、bootstrap で作った2枚を渡すことだけできる。
-resource "aws_iam_role_policy" "github_iam_limited" {
-  name = "pass-ecs-roles"
-  role = aws_iam_role.github_deploy.id
-  policy = jsonencode({
-    Version = "2012-10-17"
-    Statement = [{
-      Effect   = "Allow"
-      Action   = ["iam:PassRole", "iam:GetRole"]
-      Resource = [aws_iam_role.ecs_execution.arn, aws_iam_role.ecs_task.arn]
-    }]
-  })
+resource "aws_iam_role_policy" "github_deploy" {
+  name   = "deploy-least-privilege"
+  role   = aws_iam_role.github_deploy.id
+  policy = data.aws_iam_policy_document.github_deploy.json
+}
+
+# -----------------------------------------------------------------------------
+# PR 用の「見るだけ」社員証（terraform plan 用）
+#   main への PR を作ると、CI が「マージしたら AWS で何が変わるか」を表示する。
+#   変更はできず、履歴データや他のファイルの中身も読めない。
+# -----------------------------------------------------------------------------
+data "aws_iam_policy_document" "github_plan_assume" {
+  statement {
+    actions = ["sts:AssumeRoleWithWebIdentity"]
+    principals {
+      type        = "Federated"
+      identifiers = [aws_iam_openid_connect_provider.github.arn]
+    }
+    condition {
+      test     = "StringEquals"
+      variable = "token.actions.githubusercontent.com:aud"
+      values   = ["sts.amazonaws.com"]
+    }
+    # このリポジトリの Pull Request からの実行だけ許可（フォークからの PR には入館証が発行されない）。
+    condition {
+      test     = "StringEquals"
+      variable = "token.actions.githubusercontent.com:sub"
+      values   = [for s in local.github_subjects : "${s}:pull_request"]
+    }
+  }
+}
+
+resource "aws_iam_role" "github_plan" {
+  name                 = "${var.project}-github-plan"
+  assume_role_policy   = data.aws_iam_policy_document.github_plan_assume.json
+  max_session_duration = 3600
+}
+
+# AWS が用意している「全部見るだけ」の権限を付ける。
+resource "aws_iam_role_policy_attachment" "github_plan_readonly" {
+  role       = aws_iam_role.github_plan.name
+  policy_arn = "arn:aws:iam::aws:policy/ReadOnlyAccess"
+}
+
+# ただし「データの中身」は見せない（Deny は Allow より強い）。
+#   - DynamoDB の履歴データ
+#   - S3 のファイル（各環境の台帳だけは plan に必要なので例外）
+data "aws_iam_policy_document" "github_plan_deny_data" {
+  statement {
+    sid       = "DenyReadingTableItems"
+    effect    = "Deny"
+    actions   = ["dynamodb:GetItem", "dynamodb:BatchGetItem", "dynamodb:Query", "dynamodb:Scan"]
+    resources = ["*"]
+  }
+  statement {
+    sid           = "DenyReadingObjectsExceptEnvState"
+    effect        = "Deny"
+    actions       = ["s3:GetObject*"]
+    not_resources = [for env in var.environments : "${aws_s3_bucket.tfstate.arn}/${env}/*"]
+  }
+}
+
+resource "aws_iam_role_policy" "github_plan_deny_data" {
+  name   = "deny-data-reads"
+  role   = aws_iam_role.github_plan.id
+  policy = data.aws_iam_policy_document.github_plan_deny_data.json
 }
 
 # -----------------------------------------------------------------------------

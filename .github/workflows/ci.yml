@@ -56,6 +56,45 @@ jobs:
             echo "::endgroup::"
           done
 
+  # 【仕事4】main 宛ての PR だけ：「マージしたら AWS で何が変わるか」（terraform plan）を表示する。
+  #   見るだけの社員証（AWS_PLAN_ROLE_ARN）を使うので、AWS を変更することはできない。
+  #   フォークからの PR や、変数が未設定のときは動かない（スキップ）。
+  #   ※ イメージのタグに PR のコミットID を渡すので、コンテナの設計図（タスク定義）は毎回「変更あり」と出る。
+  terraform-plan:
+    if: >-
+      github.event_name == 'pull_request' && github.base_ref == 'main' &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      vars.AWS_PLAN_ROLE_ARN != ''
+    runs-on: ubuntu-latest
+    permissions:
+      id-token: write # AWS に入るための入館証の発行を許可する
+      contents: read
+    env:
+      TF_DIR: terraform/envs/prod
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: aws-actions/configure-aws-credentials@789683517d297d8e6dae7a179e3ab5483a61a739 # v6.3.3
+        with:
+          role-to-assume: ${{ vars.AWS_PLAN_ROLE_ARN }}
+          aws-region: ap-northeast-1
+      - uses: hashicorp/setup-terraform@dfe3c3f87815947d99a8997f908cb6525fc44e9e # v4.0.1
+        with:
+          terraform_version: 1.17.3
+          terraform_wrapper: false
+      - name: Terraform plan
+        shell: bash # パイプ（|）の途中で失敗しても、きちんと失敗扱いにする（pipefail）
+        run: |
+          terraform -chdir=$TF_DIR init -input=false -backend-config="bucket=${{ vars.TF_STATE_BUCKET }}"
+          # -lock=false ＝ 見るだけなので鍵をかけない（見るだけの社員証は鍵を書き込めない）
+          terraform -chdir=$TF_DIR plan -lock=false -input=false -no-color \
+            -var "image_tag=${{ github.event.pull_request.head.sha }}" | tee plan.txt
+          {
+            echo "### 📝 terraform plan（prod）"
+            echo '```'
+            grep -E '^(Plan:|No changes)|^  # ' plan.txt || true
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
   # 【仕事3】お弁当箱（Docker イメージ）が作れるか試す。作るだけで、倉庫には置かない。
   docker-build:
     runs-on: ubuntu-latest

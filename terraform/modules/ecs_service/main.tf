@@ -1,13 +1,7 @@
 # ECS Fargate クラスタ＋サービス。
+# 業務日誌（CloudWatch Logs）は毎晩の destroy で消えないよう bootstrap 側で作り、名前だけ受け取る。
 # タスクは複数AZに自動で分散配置され、ALB配下でヘルスチェックされる。
 # on_demand_base_count 台は通常のFargate、残りは Fargate Spot（最大約70%引き）。
-
-# 業務日誌（CloudWatch Logs）。retention_in_days 日たったログは自動で消える。
-# ※注意: この部品は prod と一緒に毎晩消えるため、日誌も毎晩消えてしまう。
-resource "aws_cloudwatch_log_group" "app" {
-  name              = "/ecs/${var.name}"
-  retention_in_days = var.log_retention_days
-}
 
 # ECS クラスタ ＝ コンテナを動かすお店の枠。Container Insights（詳しい監視）は有料なのでオフ。
 resource "aws_ecs_cluster" "this" {
@@ -79,7 +73,7 @@ resource "aws_ecs_task_definition" "app" {
     logConfiguration = {
       logDriver = "awslogs"
       options = {
-        awslogs-group         = aws_cloudwatch_log_group.app.name
+        awslogs-group         = var.log_group_name
         awslogs-region        = var.region
         awslogs-stream-prefix = "app"
       }

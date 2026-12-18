@@ -6,7 +6,7 @@
 
 # Terraform 自体の設定（bootstrap と同じ）と、台帳（tfstate）の置き場所。
 terraform {
-  required_version = ">= 1.10"
+  required_version = ">= 1.10, < 2.0"
   required_providers {
     aws = {
       source  = "hashicorp/aws"
@@ -97,6 +97,7 @@ module "app" {
   image              = "${data.aws_ecr_repository.app.repository_url}:${var.image_tag}"
   execution_role_arn = data.aws_iam_role.ecs_execution.arn
   task_role_arn      = data.aws_iam_role.ecs_task.arn
+  log_group_name     = "/ecs/${local.name}" # bootstrap で作成済み
   desired_count      = var.desired_count
   use_spot           = var.use_spot
 

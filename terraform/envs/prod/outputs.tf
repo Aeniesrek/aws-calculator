@@ -11,3 +11,9 @@ output "azs" {
 output "ecs_cluster" {
   value = module.app.cluster_name
 }
+
+# 今動いているイメージのタグ。deploy.yml が「1つ前のバージョン」を覚えておき、
+# E2E テストに失敗したとき、そのバージョンに戻す（ロールバック）のに使う。
+output "image_tag" {
+  value = var.image_tag
+}
