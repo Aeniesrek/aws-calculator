@@ -1,6 +1,7 @@
 [tool.pytest.ini_options]
 testpaths = ["tests/unit"]
 addopts = "-ra"
+pythonpath = ["."]  # CIの `pytest` 直実行でも app パッケージを import できるように
 
 [tool.ruff]
 line-length = 120
