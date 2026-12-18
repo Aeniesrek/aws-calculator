@@ -24,6 +24,13 @@ def driver():
     options.add_argument("--headless=new")
     options.add_argument("--no-sandbox")
     options.add_argument("--window-size=1280,900")
+    # 証明書なし(HTTP)のALBでも開けるよう、ChromeのHTTPS優先モードを無効化する。
+    # 有効だとHTTPサイトの前に警告画面が挟まり、titleが空・要素が見つからない状態になる。
+    # 独自ドメイン＋ACM証明書でHTTPS化したら不要。
+    options.add_argument(
+        "--disable-features=HttpsUpgrades,HttpsFirstBalancedModeAutoEnable,"
+        "HttpsFirstModeV2ForEngagedSites"
+    )
     d = webdriver.Chrome(options=options)
     d.implicitly_wait(5)
     yield d
