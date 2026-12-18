@@ -2,24 +2,30 @@
 # 手動実行（Actions画面の「Run workflow」）で、destroy後の再起動にも使える
 name: Deploy (prod)
 
+# いつ動くか：main に push したとき、または Actions 画面の「Run workflow」ボタンを押したとき。
 on:
   push:
     branches: [main]
   workflow_dispatch:
 
+# 同じグループ（prod-infra）のワークフローは、1つずつ順番に動かす。
+# deploy と destroy が同時に動いて、台帳や設備が壊れるのを防ぐ。
 concurrency:
   group: prod-infra # deploy と destroy が同時に走らないようにする
   cancel-in-progress: false
 
+# id-token: write ＝ AWS に入るための入館証（OIDC トークン）の発行を許可する。
 permissions:
   id-token: write # OIDC で AWS に入るため
   contents: read
 
+# このワークフロー全体で使う変数。
 env:
   AWS_REGION: ap-northeast-1
   TF_DIR: terraform/envs/prod
 
 jobs:
+  # 【仕事1】テスト。不合格なら、ここで止まって本番には公開されない。
   unit-test:
     runs-on: ubuntu-latest
     steps:
@@ -32,24 +38,29 @@ jobs:
       - run: pip install -r requirements-dev.txt
       - run: pytest
 
+  # 【仕事2】AWS へ公開する。needs: unit-test ＝ テストに合格してから動く。
   deploy:
     needs: unit-test
     runs-on: ubuntu-latest
+    # 次の仕事（e2e-test）に、アプリの URL を渡す。
     outputs:
       app_url: ${{ steps.out.outputs.app_url }}
     steps:
       - uses: actions/checkout@v4
 
+      # 入館証を AWS に見せて、1時間だけ有効な社員証を借りる（パスワードは使わない）。
       - name: Configure AWS credentials (OIDC)
         uses: aws-actions/configure-aws-credentials@v4
         with:
           role-to-assume: ${{ vars.AWS_ROLE_ARN }}
           aws-region: ${{ env.AWS_REGION }}
 
+      # 倉庫（ECR）にログインする。
       - name: Login to ECR
         id: ecr
         uses: aws-actions/amazon-ecr-login@v2
 
+      # お弁当箱（Docker イメージ）を作って、倉庫に置く。名札（タグ）はコミットID。
       - name: Build & push image
         env:
           IMAGE: ${{ steps.ecr.outputs.registry }}/aws-calc:${{ github.sha }}
@@ -57,16 +68,21 @@ jobs:
           docker build --build-arg APP_VERSION=${{ github.sha }} -t "$IMAGE" .
           docker push "$IMAGE"
 
+      # Terraform を用意する。terraform_wrapper: false ＝ 出力をそのまま受け取れるようにする設定。
       - uses: hashicorp/setup-terraform@v3
         with:
           terraform_wrapper: false
 
+      # 準備。台帳の置き場所（S3 バケット名）は、リポジトリの変数から渡す。
       - name: Terraform init
         run: terraform -chdir=$TF_DIR init -input=false -backend-config="bucket=${{ vars.TF_STATE_BUCKET }}"
 
+      # 設計図どおりに建てる・直す。-auto-approve ＝「本当に実行しますか？」の確認を省略する。
+      # -var "image_tag=..." ＝ 今回作ったイメージを使うよう指定する。
       - name: Terraform apply
         run: terraform -chdir=$TF_DIR apply -auto-approve -input=false -var "image_tag=${{ github.sha }}"
 
+      # アプリの URL を取り出し、次の仕事に渡す。Actions の Summary 画面にも表示する。
       - name: Output URL
         id: out
         run: |
@@ -74,6 +90,8 @@ jobs:
           echo "app_url=$url" >> "$GITHUB_OUTPUT"
           echo "### 🚀 デプロイ完了: $url" >> "$GITHUB_STEP_SUMMARY"
 
+  # 【仕事3】公開したアプリを、本物のブラウザで動作確認する。
+  # ※ 失敗しても、公開したバージョンは自動では元に戻らない。
   e2e-test:
     needs: deploy
     runs-on: ubuntu-latest
@@ -85,6 +103,7 @@ jobs:
           cache: pip
           cache-dependency-path: requirements-dev.txt
       - run: pip install -r requirements-dev.txt
+      # アプリが返事をするまで、10秒おきに最大30回（約5分）待つ。
       - name: Wait until the app responds
         run: |
           for i in $(seq 1 30); do
@@ -92,6 +111,7 @@ jobs:
             sleep 10
           done
           echo "アプリが応答しません" && exit 1
+      # Chrome を自動操作するテストを実行する。BASE_URL にアプリの URL を渡す。
       - name: Browser test (Selenium)
         env:
           BASE_URL: ${{ needs.deploy.outputs.app_url }}

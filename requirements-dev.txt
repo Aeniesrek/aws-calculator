@@ -1,6 +1,7 @@
--r requirements.txt
-pytest==8.3.5
-httpx==0.28.1
-moto[dynamodb]==5.1.4
-selenium==4.32.0
-ruff==0.11.8
+# 開発・テストのときだけ使うライブラリ（本番のコンテナには入らない）。
+-r requirements.txt  # まず本番用のリストを全部入れる
+pytest==8.3.5  # テストを実行する「自動採点係」
+httpx==0.28.1  # FastAPI の TestClient が内部で使う通信ライブラリ
+moto[dynamodb]==5.1.4  # 偽物の AWS（本物に接続せずに DynamoDB のテストができる）
+selenium==4.32.0  # 本物のブラウザを自動操作する（E2E テスト用）
+ruff==0.11.8  # コードの書き方をチェックする道具（リンター）

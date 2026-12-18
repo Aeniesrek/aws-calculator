@@ -1,3 +1,5 @@
+# apply の最後に表示される値。terraform output でいつでも見られる。
+
 output "tf_state_bucket" {
   description = "GitHubのRepository variable TF_STATE_BUCKET に設定する"
   value       = aws_s3_bucket.tfstate.bucket

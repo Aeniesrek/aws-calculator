@@ -1,9 +1,13 @@
+# 入力（変数）の定義。値は terraform.tfvars に書く。書かなければ default（初期値）が使われる。
+# default がないもの（github_repo, budget_email）は、必ず指定が必要。
+
 variable "project" {
   description = "リソース名の接頭辞"
   type        = string
   default     = "aws-calc"
 }
 
+# AWS のリージョン。ap-northeast-1 ＝ 東京。
 variable "region" {
   type    = string
   default = "ap-northeast-1"

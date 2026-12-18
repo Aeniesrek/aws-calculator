@@ -1,5 +1,8 @@
 # AWS Calculator
 
+> 📘 **はじめて読む人へ**: まず [docs/beginner-guide.md](docs/beginner-guide.md)（用語集・全体図つき）を読んでください。
+> 各フォルダにも、そのフォルダの役割を説明した `README.md` があります。
+
 AWS上で動く電卓Webアプリ。請負開発の雛形として、以下をひと通り備えています。
 
 | 要件 | 実装 |

@@ -4,11 +4,15 @@
 # ECR のイメージと DynamoDB の履歴データは bootstrap 層にあるので消えない
 name: Destroy (prod)
 
+# いつ動くか：毎晩決まった時刻、または手動。
 on:
   schedule:
+    # cron ＝ 時刻の指定方法。左から「分 時 日 月 曜日」、* は「毎」。時刻は世界標準時（UTC）。
+    # ※ GitHub の予約実行は遅れることがある。また公開リポジトリでは、60日間更新がないと自動で止まる。
     - cron: "0 15 * * *" # UTC 15:00 = JST 0:00
   workflow_dispatch:
 
+# deploy と同じグループ。deploy の途中なら、終わるのを待ってから片付ける。
 concurrency:
   group: prod-infra
   cancel-in-progress: false
@@ -27,6 +31,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      # deploy と同じく、入館証で AWS に入る。
       - name: Configure AWS credentials (OIDC)
         uses: aws-actions/configure-aws-credentials@v4
         with:
@@ -35,6 +40,7 @@ jobs:
 
       - uses: hashicorp/setup-terraform@v3
 
+      # prod の台帳（S3）につなぐ。
       - name: Terraform init
         run: terraform -chdir=$TF_DIR init -input=false -backend-config="bucket=${{ vars.TF_STATE_BUCKET }}"
 

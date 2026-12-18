@@ -1,38 +1,50 @@
 # develop / feature ブランチ：コードのテスト（pytest）と Terraform の静的チェック
 name: CI
 
+# いつ動くか：develop / feature/〇〇 に push したとき、develop / main 宛ての PR を作ったとき。
 on:
   push:
     branches: [develop, "feature/**"]
   pull_request:
     branches: [develop, main]
 
+# このワークフローに与える権限。コードを読むだけ（書き込みも AWS ログインもできない）。
 permissions:
   contents: read
 
+# 下の3つの仕事（job）は、同時に並んで動く。
 jobs:
+  # 【仕事1】Python のコード検査とテスト
   unit-test:
     runs-on: ubuntu-latest
     steps:
+      # リポジトリのコードを、このパソコンにダウンロードする。
       - uses: actions/checkout@v4
+      # Python 3.12 を用意する。cache: pip ＝ ライブラリを保存しておき、次回から速くする。
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
           cache: pip
           cache-dependency-path: requirements-dev.txt
+      # 必要なライブラリを入れる。
       - run: pip install -r requirements-dev.txt
+      # ruff でコードの書き方をチェックする（使っていない import、書き方の乱れなど）。
       - name: Lint (ruff)
         run: ruff check .
+      # テストを実行する。1つでも不合格なら、この仕事は失敗（赤い ✗）になる。
       - name: Unit test (pytest)
         run: pytest
 
+  # 【仕事2】Terraform の設計図の検査（AWS には接続しない）
   terraform-check:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
       - uses: hashicorp/setup-terraform@v3
+      # 書き方がそろっているか確認する（-check ＝ 直さずに、ズレがあれば失敗にする）。
       - name: Format check
         run: terraform fmt -check -recursive terraform
+      # 文法チェック。-backend=false ＝ 台帳（S3）には接続しない。
       - name: Validate
         run: |
           for dir in terraform/bootstrap terraform/envs/prod; do
@@ -42,6 +54,7 @@ jobs:
             echo "::endgroup::"
           done
 
+  # 【仕事3】お弁当箱（Docker イメージ）が作れるか試す。作るだけで、倉庫には置かない。
   docker-build:
     runs-on: ubuntu-latest
     steps:
