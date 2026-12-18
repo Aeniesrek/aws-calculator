@@ -24,17 +24,23 @@ from __future__ import annotations  # 型ヒントを新しい書き方で使う
 
 import ast  # 式を「木」に分解するための標準ライブラリ
 import operator  # +, -, *, / を「関数」として扱うための標準ライブラリ
-from decimal import Decimal, DivisionByZero, InvalidOperation, getcontext
+import re  # 文字のパターンを調べる（正規表現）ための標準ライブラリ
+from decimal import Context, Decimal, DecimalException, localcontext
 
 # Decimal ＝ 10進数で正確に計算する数の型。
 #   普通の小数(float)だと 0.1 + 0.2 = 0.30000000000000004 と誤差が出るが、Decimal なら 0.3 になる。
-# prec ＝ 有効数字の桁数。ここでは28桁まで計算する。
-# ※注意: この設定は「このファイルを読み込んだスレッド」にしか効かない。
-#   Webサーバーは別のスレッドで計算するため、実際は Decimal の初期値（たまたま同じ28桁）で動いている。
-getcontext().prec = 28
+# Context ＝ Decimal の計算ルール。prec ＝ 有効数字の桁数（28桁まで計算する）。
+# この設定は calculate() の中で localcontext を使って毎回適用する。
+#   （getcontext().prec = 28 のように書くと、そのスレッドにしか効かない。
+#     Webサーバーは別のスレッドで計算するため、設定が効かなくなってしまう）
+_CONTEXT = Context(prec=28)
 
 # 式の最大文字数。ものすごく長い式を送りつけてサーバーを重くする攻撃を防ぐ。
 MAX_EXPRESSION_LENGTH = 200
+
+# 式に使ってよい文字：数字・小数点・+ - * /・括弧・空白・指数表記の e/E（例: 1e3 = 1000）。
+# これ以外（16進数の 0x10、区切りの 1_000、文字など）は、木に分解する前にはじく。
+_ALLOWED_CHARS = re.compile(r"[0-9.+\-*/()\seE]*")
 
 # 許可する「2項演算」（左右に数がある演算）の一覧表。
 #   左 = 木の部品の種類、右 = 実際に計算する関数
@@ -68,7 +74,6 @@ def _eval_node(node: ast.AST) -> Decimal:
         return _eval_node(node.body)
     # 数字そのもの。True/False や複素数(1j)は通さないよう、int と float だけ許可する。
     # Decimal(str(...)) と一度文字列にするのは、float の誤差を持ち込まないため。
-    # ※ Python の数字として正しい書き方（16進数 0x10 や 1_000 など）も通ってしまう。
     if isinstance(node, ast.Constant) and type(node.value) in (int, float):
         return Decimal(str(node.value))
     # 2項演算（例: 3*4）。左と右をそれぞれ先に計算してから、一覧表の関数で計算する。
@@ -77,9 +82,10 @@ def _eval_node(node: ast.AST) -> Decimal:
         right = _eval_node(node.right)
         try:
             return _BINARY_OPS[type(node.op)](left, right)
-        except (DivisionByZero, ZeroDivisionError, InvalidOperation) as exc:
-            # ※ InvalidOperation（∞-∞ など）も、同じ「0で割る」メッセージになってしまう。
+        except ZeroDivisionError as exc:  # 1/0 や 0/0
             raise CalculationError("0で割ることはできません") from exc
+        except DecimalException as exc:  # ∞-∞ など、答えが決まらない計算
+            raise CalculationError("計算できない値です") from exc
     # 単項演算（例: -5）。中身を計算してから符号を付ける。
     if isinstance(node, ast.UnaryOp) and type(node.op) in _UNARY_OPS:
         return _UNARY_OPS[type(node.op)](_eval_node(node.operand))
@@ -98,7 +104,7 @@ def normalize(value: Decimal) -> str:
     value = value.normalize()
     # 桁が大きすぎる・小さすぎる場合は指数表記のまま返す
     #   adjusted() ＝ 10の何乗の桁か。例: 12345 → 4、 0.001 → -3
-    if abs(value.adjusted()) >= getcontext().prec:
+    if abs(value.adjusted()) >= _CONTEXT.prec:
         return str(value)
     # それ以外は普通の小数表記（"f" ＝ fixed-point）で返す。例: 1E+2 → "100"
     return format(value, "f")
@@ -114,11 +120,14 @@ def calculate(expression: str) -> str:
         raise CalculationError("式が空です")
     if len(expr) > MAX_EXPRESSION_LENGTH:
         raise CalculationError(f"式は{MAX_EXPRESSION_LENGTH}文字以内にしてください")
+    if not _ALLOWED_CHARS.fullmatch(expr):
+        raise CalculationError("使用できない文字が含まれています")
     # ③ 式を木（AST）に分解する。文法として間違っていれば（例: "1+"）エラー。
     #   mode="eval" は「1つの式として読む」という指定（文や代入は受け付けない）。
     try:
         tree = ast.parse(expr, mode="eval")
     except SyntaxError as exc:
         raise CalculationError("式の形式が正しくありません") from exc
-    # ④ 木を計算し、表示用に整えて返す。
-    return normalize(_eval_node(tree))
+    # ④ 決めた計算ルール（28桁）の中で木を計算し、表示用に整えて返す。
+    with localcontext(_CONTEXT):
+        return normalize(_eval_node(tree))

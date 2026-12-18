@@ -45,8 +45,39 @@ def test_calculate(expression, expected):
         "2**10",  # べき乗は許可していない
         "1e400",  # 大きすぎて無限大になる数
         "1" * 201,  # 201文字（上限200文字を超える）
+        "0x10+1",  # 16進数（Python の書き方）は電卓では使わない
+        "1_000+1",  # 数字の区切り _ も使わない
+        "2j",  # 複素数
     ],
 )
 def test_calculate_invalid(expression):
     with pytest.raises(CalculationError):
         calculate(expression)
+
+
+# エラーの種類ごとに、正しいメッセージが出ること。
+@pytest.mark.parametrize(
+    ("expression", "message"),
+    [
+        ("1/0", "0で割る"),
+        ("1e400-1e400", "計算できない"),  # ∞-∞ は「0で割る」ではない
+        ("0x10", "使用できない文字"),
+    ],
+)
+def test_error_messages(expression, message):
+    with pytest.raises(CalculationError, match=message):
+        calculate(expression)
+
+
+# 計算するスレッドの Decimal 設定がどうなっていても、必ず28桁で計算されること。
+# （Webサーバーは別のスレッドで計算するため、設定をスレッドに頼ってはいけない）
+def test_precision_does_not_depend_on_thread_settings():
+    import decimal
+    from concurrent.futures import ThreadPoolExecutor
+
+    def calc_with_5_digits():
+        decimal.getcontext().prec = 5  # このスレッドだけ5桁にしてしまう
+        return calculate("1/3")
+
+    with ThreadPoolExecutor() as pool:
+        assert pool.submit(calc_with_5_digits).result() == "0.3333333333333333333333333333"

@@ -15,7 +15,8 @@ main.py はどちらの係が来ても同じように頼める。
 from __future__ import annotations
 
 import os
-import threading  # 同時に複数の人が書き込んでも壊れないようにする「鍵」を使うため
+import threading
+import time  # 同時に複数の人が書き込んでも壊れないようにする「鍵」を使うため
 import uuid  # 重複しないID（ランダムな文字列）を作るため
 from dataclasses import asdict, dataclass
 from datetime import UTC, datetime
@@ -94,21 +95,25 @@ class DynamoDBHistoryRepository:
 
     PARTITION = "HISTORY"
 
-    def __init__(self, table_name: str, region: str | None = None) -> None:
+    def __init__(self, table_name: str, region: str | None = None, ttl_days: int = 30) -> None:
         import boto3  # 本番時のみ必要
         # ↑ boto3 ＝ Python から AWS を操作するための公式ライブラリ。
 
         # 接続先のテーブルを用意する。AWS へのログインは、ECS の社員証（タスクロール）で自動で行われる。
         self._table = boto3.resource("dynamodb", region_name=region).Table(table_name)
+        # 履歴を自動で消すまでの日数。誰でも書き込めるので、無限に溜まらないようにする。
+        self._ttl_seconds = ttl_days * 24 * 60 * 60
 
     def add(self, entry: HistoryEntry) -> None:
         # put_item ＝ 1件書き込む。キー(pk, sk)と、履歴の中身(id, expression, result, created_at)を保存。
         #   **entry.to_dict() は「辞書の中身を全部ここに展開する」という書き方。
+        # expires_at ＝ 消してよい時刻（1970年からの秒数）。DynamoDB の TTL 機能が、過ぎたものを自動で消す。
         self._table.put_item(
             Item={
                 "pk": self.PARTITION,
                 "sk": f"{entry.created_at}#{entry.id}",
                 **entry.to_dict(),
+                "expires_at": int(time.time()) + self._ttl_seconds,
             }
         )
 
@@ -149,6 +154,7 @@ def get_repository() -> HistoryRepository:
         return DynamoDBHistoryRepository(
             table_name=os.environ["HISTORY_TABLE_NAME"],
             region=os.getenv("AWS_REGION"),
+            ttl_days=int(os.getenv("HISTORY_TTL_DAYS", "30")),
         )
     if backend == "memory":
         return InMemoryHistoryRepository()

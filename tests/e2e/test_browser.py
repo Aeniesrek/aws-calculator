@@ -39,9 +39,8 @@ def driver():
         "HttpsFirstModeV2ForEngagedSites"
     )
     d = webdriver.Chrome(options=options)
-    # 部品が見つからないとき、最大5秒待ってから諦める設定。
-    # ※ 下の WebDriverWait（明示的な待ち）と混ぜるのは、Selenium 公式では非推奨。
-    d.implicitly_wait(5)
+    # 待ち方は WebDriverWait（明示的な待ち）に統一する。
+    # implicitly_wait（暗黙の待ち）と混ぜると、待ち時間が読めなくなるため Selenium 公式でも非推奨。
     yield d
     d.quit()
 

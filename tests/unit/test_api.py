@@ -53,6 +53,29 @@ def test_calculate_error_is_not_recorded(client):
     assert client.get("/api/history").json() == []
 
 
+# 記録係が故障していても、計算結果はちゃんと返ること（main.py の大事な約束）。
+def test_calculate_succeeds_even_if_saving_fails(client):
+    class BrokenRepository(InMemoryHistoryRepository):
+        def add(self, entry):
+            raise RuntimeError("DB故障")
+
+    app.dependency_overrides[repository_dep] = lambda: BrokenRepository()
+    res = client.post("/api/calculate", json={"expression": "2*3"})
+    assert res.status_code == 200
+    assert res.json()["result"] == "6"
+
+
+# 履歴が読めないときは、500（サーバーの不具合）ではなく 503（一時的に使えない）を返すこと。
+def test_history_returns_503_when_db_is_down(client):
+    class BrokenRepository(InMemoryHistoryRepository):
+        def list_recent(self, limit=20):
+            raise RuntimeError("DB故障")
+
+    app.dependency_overrides[repository_dep] = lambda: BrokenRepository()
+    res = client.get("/api/history")
+    assert res.status_code == 503
+
+
 # ?limit=2 を付けると、履歴が2件だけ返ること。
 def test_history_limit(client):
     for i in range(5):

@@ -113,4 +113,10 @@ def api_calculate(req: CalculateRequest, repo: Repo) -> CalculateResponse:
 def api_history(repo: Repo, limit: int = 20) -> list[dict]:
     # 件数を 1〜100 の範囲に収める（-5 や 99999 を指定されても安全なように）。
     limit = max(1, min(limit, 100))
-    return [e.to_dict() for e in repo.list_recent(limit)]
+    try:
+        entries = repo.list_recent(limit)
+    except Exception as exc:
+        # データベースに一時的につながらないときは、503（今は使えません）と分かりやすく返す。
+        logger.exception("履歴の取得に失敗しました")
+        raise HTTPException(status_code=503, detail="履歴を取得できませんでした") from exc
+    return [e.to_dict() for e in entries]
