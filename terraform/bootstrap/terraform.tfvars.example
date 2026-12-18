@@ -1,4 +1,6 @@
 # このファイルを terraform.tfvars にコピーして値を埋める（terraform.tfvars はGit管理外）
 github_repo      = "yourname/aws-calculator"
+# gh api repos/OWNER/REPO/actions/oidc/customization/sub の sub_claim_prefix から "repo:" を除いた値
+github_repo_immutable = "yourname@12345678/aws-calculator@987654321"
 budget_email     = "you@example.com"
 budget_limit_usd = 10

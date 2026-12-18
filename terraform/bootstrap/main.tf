@@ -176,11 +176,15 @@ data "aws_iam_policy_document" "github_assume" {
       variable = "token.actions.githubusercontent.com:aud"
       values   = ["sts.amazonaws.com"]
     }
-    # mainブランチからの実行だけ許可
+    # mainブランチからの実行だけ許可。
+    # GitHubの新形式(immutable subject: owner@ID/repo@ID)と旧形式の両方を受け付ける（どちらも同じrepo/mainのみ）
     condition {
       test     = "StringEquals"
       variable = "token.actions.githubusercontent.com:sub"
-      values   = ["repo:${var.github_repo}:ref:refs/heads/main"]
+      values = compact([
+        "repo:${var.github_repo}:ref:refs/heads/main",
+        var.github_repo_immutable == "" ? "" : "repo:${var.github_repo_immutable}:ref:refs/heads/main",
+      ])
     }
   }
 }

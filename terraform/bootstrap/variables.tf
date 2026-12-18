@@ -14,6 +14,16 @@ variable "github_repo" {
   type        = string
 }
 
+variable "github_repo_immutable" {
+  description = <<-EOT
+    GitHubのimmutable subject形式のリポジトリ識別子（例: yourname@12345678/aws-calculator@987654321）。
+    確認: gh api repos/OWNER/REPO/actions/oidc/customization/sub の sub_claim_prefix から "repo:" を除いた値。
+    空なら旧形式のみ許可。
+  EOT
+  type        = string
+  default     = ""
+}
+
 variable "environments" {
   description = "環境名の一覧。dev/staging を足すとテーブルも増える"
   type        = list(string)
