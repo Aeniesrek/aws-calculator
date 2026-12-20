@@ -21,7 +21,7 @@ EDGE_CANDIDATES = [
     Path(r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe"),
     Path(r"C:\Program Files\Microsoft\Edge\Application\msedge.exe"),
 ]
-AS_OF = "2026-12-18 時点"
+AS_OF = "2026-12-20 時点"
 
 # ---------------------------------------------------------------------------
 # SVG 部品
@@ -131,6 +131,9 @@ ICON_FILES = {
     "igw": "Resource-Icons_07312026/Res_Networking-Content-Delivery/Res_Amazon-VPC_Internet-Gateway_48.svg",
     "users": "Resource-Icons_07312026/Res_General-Icons/Res_48_Light/Res_Users_48_Light.svg",
     "git": "Resource-Icons_07312026/Res_General-Icons/Res_48_Light/Res_Git-Repository_48_Light.svg",
+    "eb": "Architecture-Service-Icons_07312026/Arch_Application-Integration/48/Arch_Amazon-EventBridge_48.svg",
+    "cb": "Architecture-Service-Icons_07312026/Arch_Developer-Tools/48/Arch_AWS-CodeBuild_48.svg",
+    "sns": "Architecture-Service-Icons_07312026/Arch_Application-Integration/48/Arch_Amazon-Simple-Notification-Service_48.svg",
 }
 _ICONS: dict[str, str] = {}
 
@@ -187,15 +190,15 @@ def layer_tag(x, y, s, color):
 
 
 def page1_svg() -> str:
-    s = ['<svg viewBox="0 0 1120 730" xmlns="http://www.w3.org/2000/svg" class="diagram">', DEFS]
+    s = ['<svg viewBox="0 0 1400 730" xmlns="http://www.w3.org/2000/svg" class="diagram">', DEFS]
 
     # --- 外側の利用者・GitHub ---
     s.append(node("users", 70, 326, "利用者", ["ブラウザで電卓を使う"], 60))
-    s.append(node("git", 70, 556, "GitHub Actions", ["自動テスト・デプロイ・", "夜間の自動削除"], 56))
+    s.append(node("git", 70, 556, "GitHub Actions", ["自動テスト・デプロイ", "（PRでは plan を表示）"], 56))
 
     # --- AWS Cloud ＞ Region ---
-    s.append(group(160, 22, 950, 668, "cloud", "AWS Cloud", "#232F3E", "#FFFFFF", size=14))
-    s.append(group(176, 66, 918, 608, "region", "東京リージョン（ap-northeast-1）", "#00A4A6", dash=True, size=13))
+    s.append(group(160, 22, 1230, 668, "cloud", "AWS Cloud", "#232F3E", "#FFFFFF", size=14))
+    s.append(group(176, 66, 1198, 608, "region", "東京リージョン（ap-northeast-1）", "#00A4A6", dash=True, size=13))
 
     # --- prod層 ---
     s.append(rect(192, 108, 598, 552, C["prod"], "#FFF9F3", dash=True, rx=6))
@@ -222,19 +225,31 @@ def page1_svg() -> str:
     s.append(node("alb", 302, 328, "ALB", ["HTTP :80", "/health で監視"], 56, "#8C4FFF", 9.5))
     s.append(text(302, 466, "SG：80/443 公開", 9.5, C["sg"]))
 
-    # ECS / CloudWatch（VPCの外・prod層の中）
+    # ECS（VPCの外・prod層の中）
     s.append(side("ecs", 222, 578, "Amazon ECS", ["タスクの起動・入替え・", "落ちたら自動で再起動"], 48, "#ED7100"))
-    s.append(side("cw", 500, 578, "CloudWatch Logs", ["アプリのログ（7日保存）"], 48, "#E7157B"))
 
     # --- bootstrap層 ---
-    s.append(rect(806, 108, 274, 552, C["boot"], "#F4FBF6", dash=True, rx=6))
+    s.append(rect(806, 108, 554, 552, C["boot"], "#F4FBF6", dash=True, rx=6))
     s.append(layer_tag(818, 116, "bootstrap層：常設（壊さない）", C["boot"]))
+    # 左の列：データ・置き場
     bx = 822
-    s.append(side("ecr", bx, 150, "Amazon ECR", ["コンテナイメージ置き場", "最新10個・脆弱性スキャン"]))
-    s.append(side("ddb", bx, 238, "Amazon DynamoDB", ["計算履歴テーブル", "使った分だけ課金"]))
-    s.append(side("s3", bx, 326, "Amazon S3", ["Terraform の状態ファイル", "暗号化・非公開"]))
-    s.append(side("budgets", bx, 414, "AWS Budgets", ["月 $10 の予算アラート", "超過見込みでメール"]))
-    s.append(side("iam", bx, 502, "AWS IAM", ["ECS実行／タスクロール", "GitHubデプロイロール", "OIDC：main のみ信頼", "（IAM新規作成は不可）"]))
+    s.append(side("ecr", bx, 150, "Amazon ECR", ["イメージ置き場（上書き禁止）", "最新10個・脆弱性スキャン"]))
+    s.append(side("ddb", bx, 238, "Amazon DynamoDB", ["計算履歴テーブル", "30日で自動削除・復元可"]))
+    s.append(side("s3", bx, 340, "Amazon S3", ["Terraform の台帳", "（prod・bootstrap 両方）"]))
+    s.append(side("cw", bx, 476, "CloudWatch Logs", ["アプリのログ（7日保存）", "prod を消しても残る"], 48, "#E7157B"))
+    s.append(side("budgets", bx, 576, "AWS Budgets", ["月 $10 の予算アラート"]))
+    # 右の列：夜間の自動削除＋権限
+    nx = 1100
+    s.append(rect(1088, 146, 260, 304, C["boot"], "#FFFFFF", dash=True, rx=4, sw=1.2))
+    s.append(text(1100, 164, "夜間の自動削除（毎晩0時 JST）", 11.5, C["boot"], "bold", "start"))
+    s.append(side("eb", nx, 178, "EventBridge Scheduler", ["AWS のタイマー"], 48, "#E7157B"))
+    s.append(side("cb", nx, 278, "AWS CodeBuild", ["terraform destroy を実行", "（使い捨てのパソコン）"], 48, "#E7157B"))
+    s.append(side("sns", nx, 378, "Amazon SNS", ["失敗したらメールで通知"], 48, "#E7157B"))
+    s.append(arrow([(nx + 24, 226), (nx + 24, 276)], C["boot"]))
+    s.append(pill(nx + 24, 251, "起動", C["boot"], 9.5))
+    s.append(arrow([(nx + 24, 326), (nx + 24, 376)], C["cw"], dash=True))
+    s.append(pill(nx + 24, 351, "失敗時", C["cw"], 9.5))
+    s.append(side("iam", nx, 488, "AWS IAM（ロール6種）", ["ECS 実行／タスク", "GitHub：デプロイ／plan(見るだけ)", "夜間削除／Scheduler 用", "OIDC：main のみ信頼"]))
 
     # --- 矢印 ---
     s.append(arrow([(100, 358), (188, 358)], "#232F3E"))
@@ -253,15 +268,18 @@ def page1_svg() -> str:
     # ECR → タスク
     s.append(arrow([(822, 174), (735, 174), (735, 230)], C["ecr"], dash=True))
     s.append(pill(760, 174, "イメージ取得", C["ecr"], 9.5))
-    # タスク → Logs
-    s.append(arrow([(590, 524), (590, 562), (524, 562), (524, 576)], C["cw"], dash=True))
-    s.append(pill(590, 546, "ログ", C["cw"], 9.5))
+    # タスク → Logs（bootstrap層）
+    s.append(arrow([(746, 500), (822, 500)], C["cw"], dash=True))
+    s.append(pill(772, 500, "ログ", C["cw"], 9.5))
+    # CodeBuild → prod層（夜間 destroy）
+    s.append(arrow([(nx, 302), (1078, 302), (1078, 94), (700, 94), (700, 106)], "#555", dash=True, sw=2.2))
+    s.append(pill(890, 94, "毎晩 terraform destroy ＝ prod層をまるごと削除", "#555", 9.5))
     # ECS → タスク（管理）
     s.append(arrow([(246, 578), (246, 566), (440, 566), (440, 500), (470, 500)], C["ecs"], dash=True))
     s.append(pill(340, 566, "起動・管理", C["ecs"], 9.5))
     # GitHub → IAM（OIDC）
-    s.append(arrow([(70, 666), (70, 712), (846, 712), (846, 556)], "#24292F", dash=True, sw=2.2))
-    s.append(pill(458, 712, "OIDC＝鍵なしでデプロイ用ロールを一時的に借りる → ECRへpush・terraform apply / destroy", "#24292F", 10))
+    s.append(arrow([(70, 666), (70, 712), (nx + 24, 712), (nx + 24, 538)], "#24292F", dash=True, sw=2.2))
+    s.append(pill(600, 712, "OIDC＝鍵なしでデプロイ用ロールを一時的に借りる → ECRへpush・terraform apply（PRでは見るだけのロールで plan）", "#24292F", 10))
 
     s.append("</svg>")
     return "".join(s)
@@ -280,7 +298,7 @@ header { display: flex; align-items: baseline; justify-content: space-between; b
 header h1 { font-size: 17pt; margin: 0; }
 header h1 small { font-size: 10.5pt; color: #666; font-weight: normal; margin-left: 4mm; }
 header .meta { font-size: 8.5pt; color: #666; text-align: right; }
-.diagram { display: block; height: 165mm; width: auto; margin: 0 auto; }
+.diagram { display: block; width: 100%; max-height: 165mm; margin: 0 auto; }
 .notes { font-size: 8.5pt; color: #444; margin-top: 1.5mm; display: flex; gap: 6mm; }
 .notes span b { color: #222; }
 /* page 2 */
@@ -345,38 +363,42 @@ def page2() -> str:
 <span class="to" style="margin-left:4mm">（main に入った瞬間に本番へ自動デプロイ）</span></div>
 
 <div class="lane ci"><div class="head"><h2>CI（確認だけ）</h2>
-<p>develop・feature/** への push<br>develop・main への PR<br><b>AWS には一切触れない＝無料</b></p></div>
+<p>develop・feature/** への push<br>develop・main への PR<br><b>変更はしない（main への PR だけ plan で覗く）</b></p></div>
 <div class="flow">
-<div class="job"><h3>unit-test</h3><ol><li>ruff（書き方チェック）</li><li>pytest（単体テスト30件）</li></ol></div><div class="par"></div>
+<div class="job"><h3>unit-test</h3><ol><li>ruff（書き方チェック）</li><li>pytest（単体テスト41件）</li></ol></div><div class="par"></div>
 <div class="job"><h3>terraform-check</h3><ol><li>terraform fmt（書式）</li><li>terraform validate（文法）</li></ol></div><div class="par"></div>
+<div class="job"><h3>terraform-plan<span class="tag">main への PR のみ</span></h3><ol><li>見るだけのロールで AWS へ</li><li>本番への変更予定を PR に表示</li></ol></div><div class="par"></div>
 <div class="job"><h3>docker-build</h3><ol><li>イメージを作れるか確認<span class="tag">push しない</span></li></ol></div>
 </div></div>
 
 <div class="lane cd"><div class="head"><h2>Deploy（本番反映）</h2>
-<p>main への push で自動実行<br>3つのジョブを順番に実行<br>どこかで失敗したら止まる</p></div>
+<p>main への push で自動実行<br>3つのジョブを順番に実行<br>ブラウザテスト失敗なら自動で元に戻す</p></div>
 <div class="flow">
 <div class="job" style="flex:0.7"><h3>① unit-test</h3><ul><li>pytest</li></ul></div><div class="arrow">➜</div>
 <div class="job" style="flex:2"><h3>② deploy</h3><ol>
 <li>OIDC で AWS にログイン（鍵なし・main のみ許可）</li>
 <li>ECR にログイン</li>
-<li>イメージを作って ECR へ push<span class="tag">タグ＝コミットID</span></li>
-<li>terraform init<span class="tag">状態ファイル＝S3</span></li>
+<li>イメージを作って ECR へ push<span class="tag">タグ＝コミットID・上書き禁止</span></li>
+<li>terraform init<span class="tag">台帳＝S3</span></li>
+<li>今動いている版を控える（戻し先）</li>
 <li>terraform apply ＝ prod層を作成・更新</li>
 <li>アプリの URL を出力</li></ol></div><div class="arrow">➜</div>
 <div class="job" style="flex:1.3"><h3>③ e2e-test</h3><ol>
 <li>/health が応答するまで待つ（最大約5分）</li>
 <li>Selenium で実際にブラウザ操作して計算・履歴を確認</li></ol>
-<div class="result">✔ ここまで通れば「公開完了」</div></div>
+<div class="result">✔ ここまで通れば「公開完了」</div>
+<div class="result" style="color:#D13212">✘ 失敗したら控えた版へ自動ロールバック</div></div>
 </div></div>
 
 <div class="lane ds"><div class="head"><h2>Destroy（課金停止）</h2>
-<p>毎晩 0時（日本時間）に自動実行<br>＋ 手動ボタンでも実行可</p></div>
+<p><b>毎晩 0時（日本時間）に AWS 側で自動実行</b><br>＋ GitHub の手動ボタンでも実行可</p></div>
 <div class="flow">
-<div class="job"><h3>OIDC でログイン</h3><ul><li>Deploy と同じロール</li></ul></div><div class="arrow">➜</div>
-<div class="job"><h3>terraform init</h3><ul><li>S3 の状態ファイルを読込</li></ul></div><div class="arrow">➜</div>
+<div class="job"><h3>EventBridge Scheduler</h3><ul><li>毎晩 0:00 に起動</li><li>GitHub の設定に左右されない</li></ul></div><div class="arrow">➜</div>
+<div class="job"><h3>CodeBuild</h3><ul><li>main のコードを取得</li><li>デプロイ用と同じ範囲の権限</li></ul></div><div class="arrow">➜</div>
 <div class="job" style="flex:1.6"><h3>terraform destroy</h3><ul>
-<li><b>prod層だけ</b>削除（VPC・ALB・ECS・ログ）</li>
-<li>bootstrap層（ECR・DynamoDB・S3・IAM・予算）は残る</li></ul>
+<li><b>prod層だけ</b>削除（VPC・ALB・ECS）</li>
+<li>bootstrap層（ECR・DynamoDB・ログ・S3・IAM・予算）は残る</li>
+<li>失敗したら SNS でメール通知</li></ul>
 <div class="result">→ 次に main へ push すれば数分で復活</div></div>
 </div></div>
 </section>"""
@@ -384,20 +406,24 @@ def page2() -> str:
 
 ROW_ICONS = {
     "VPC": "vpc", "ALB": "alb", "ECS Fargate": "fargate", "CloudWatch Logs": "cw", "ECR": "ecr",
-    "DynamoDB": "ddb", "S3": "s3", "IAM ロール ×3": "iam", "OIDC プロバイダ": "iam", "Budgets": "budgets",
+    "DynamoDB": "ddb", "S3": "s3", "IAM ロール ×6": "iam", "OIDC プロバイダ": "iam", "Budgets": "budgets",
+    "EventBridge Scheduler": "eb", "CodeBuild": "cb", "SNS": "sns",
 }
 
 ROWS = [
-    ("prod", "VPC", "専用ネットワーク", "10.0.0.0/16。2つのAZにパブリックサブネット（/24×2）。NAT Gateway なし"),
+    ("prod", "VPC", "専用ネットワーク", "10.0.0.0/16。2つのAZにサブネット（/24×2）。NAT なし"),
     ("prod", "ALB", "入口・2台への振り分け", "HTTP:80。証明書を指定すれば HTTPS:443＋80→443 自動転送。/health で死活監視"),
     ("prod", "ECS Fargate", "アプリ（FastAPI）を動かす", "2タスク（0.25vCPU／0.5GB）。1台は通常、残りは Spot。ポート8000"),
     ("prod", "セキュリティグループ", "通信の許可ルール", "ALB：80/443 を公開 ／ タスク：8000 を ALB からのみ"),
-    ("prod", "CloudWatch Logs", "ログ", "7日で自動削除"),
-    ("boot", "ECR", "コンテナイメージ置き場", "最新10個を保持。push 時に脆弱性スキャン（無料）"),
-    ("boot", "DynamoDB", "計算履歴の保存", "オンデマンド課金（使った分だけ）。キー＝pk＋sk"),
-    ("boot", "S3", "Terraform 状態ファイル", "暗号化・バージョン管理・公開ブロック"),
-    ("boot", "IAM ロール ×3", "権限", "ECS実行／ECSタスク（DynamoDB の書込・検索のみ）／GitHubデプロイ"),
-    ("boot", "OIDC プロバイダ", "GitHub を信頼する設定", "このリポジトリの main ブランチからのみ許可"),
+    ("boot", "ECR", "コンテナイメージ置き場", "同じタグの上書き禁止。最新10個を保持。push 時に脆弱性スキャン"),
+    ("boot", "DynamoDB", "計算履歴の保存", "使った分だけ課金。30日で自動削除（TTL）。過去35日の任意時点に復元可（PITR）"),
+    ("boot", "CloudWatch Logs", "ログ", "アプリ・夜間削除のログ。7日で自動削除。prod を消しても残る"),
+    ("boot", "S3", "Terraform の台帳", "prod層・bootstrap層の両方。暗号化・バージョン管理・公開ブロック"),
+    ("boot", "IAM ロール ×6", "権限（社員証）", "ECS実行／ECSタスク／GitHubデプロイ（必要な操作だけ）／GitHub plan（見るだけ）／夜間削除／Scheduler"),
+    ("boot", "OIDC プロバイダ", "GitHub を信頼する設定", "デプロイは main ブランチから、plan は main への PR からのみ許可"),
+    ("boot", "EventBridge Scheduler", "夜間のタイマー", "毎晩 0:00（日本時間）に CodeBuild を起動"),
+    ("boot", "CodeBuild", "夜間削除の実行役", "main のコードで terraform destroy"),
+    ("boot", "SNS", "通知", "夜間削除が失敗したらメール"),
     ("boot", "Budgets", "予算アラート", "月 $10。80%超過・100%超過見込みでメール"),
 ]
 
@@ -420,29 +446,30 @@ def page3() -> str:
 <div class="cols">
 <div style="flex:1.45">
 <table><tr><th>層</th><th>サービス</th><th>役割</th><th>主な設定</th></tr>{''.join(rows)}</table>
-<div class="box word" style="margin-top:3mm"><h3>用語ミニ辞典</h3><ul>
-<li><b>AZ</b>＝同じ地域内の別々のデータセンター群。片方が止まってももう片方で動き続ける</li>
-<li><b>Fargate</b>＝サーバーの管理なしでコンテナ（アプリの箱）を動かす仕組み。<b>Spot</b>＝AWSの余り枠を安く使う代わりに中断されることがある</li>
-<li><b>Terraform</b>＝AWSの構成をコードで書き、同じ環境を何度でも作り直せるツール（IaC）</li>
-<li><b>OIDC</b>＝GitHubの「身元証明書」でAWSにログインする方式。漏れると危険な長期の鍵を置かない</li></ul></div>
 </div>
 <div style="flex:1">
 <div class="box sec"><h3>🔒 セキュリティ</h3><ul>
 <li>AWSの長期アクセスキーを GitHub に置かない（OIDC）</li>
-<li>デプロイできるのは main ブランチだけ</li>
-<li>デプロイ用ロールは IAM を新規作成できない（権限の乗っ取り防止）</li>
+<li>デプロイできるのは main ブランチだけ。PR の plan は見るだけのロール</li>
+<li>デプロイ用ロールは電卓の構築・削除に必要な操作だけ（IAM 作成・データ読取・東京以外は不可）</li>
 <li>アプリは DynamoDB の履歴テーブルにしか触れない（最小権限）</li>
 <li>タスクへは ALB 経由でしか届かない</li></ul></div>
 <div class="box cost"><h3>💰 コスト対策</h3><ul>
 <li>NAT Gateway を使わない（固定費の削減）</li>
 <li>2台のうち1台を Fargate Spot に</li>
 <li>毎晩0時に prod層を自動削除＝使う時だけ課金</li>
-<li>DynamoDB は使った分だけ・ログは7日・イメージは10個まで</li>
+<li>DynamoDB は使った分だけ・履歴は30日・ログは7日・イメージは10個まで</li>
 <li>月$10 の予算アラートで使いすぎを早期に検知</li></ul></div>
 <div class="box lim"><h3>⚠ 現状の制約・今後の拡張</h3><ul>
 <li>独自ドメイン・証明書は未設定のため <b>HTTP のみ</b>（ACM証明書を渡せば HTTPS 化）</li>
 <li>環境は prod のみ。dev／staging は変数の追加で増やせる設計</li>
-<li>自動削除されるため、毎朝の初回は再デプロイが必要</li></ul></div>
+<li>自動削除されるため、毎朝の初回は再デプロイが必要</li>
+<li>WAF・レート制限は予算外のため未導入。夜間タイマー自体が動かない場合の検知は未対応</li></ul></div>
+<div class="box word"><h3>用語ミニ辞典</h3><ul>
+<li><b>AZ</b>＝同じ地域内の別々のデータセンター群。片方が止まってももう片方で動き続ける</li>
+<li><b>Fargate</b>＝サーバーの管理なしでコンテナ（アプリの箱）を動かす仕組み。<b>Spot</b>＝AWSの余り枠を安く使う代わりに中断されることがある</li>
+<li><b>Terraform</b>＝AWSの構成をコードで書き、同じ環境を何度でも作り直せるツール（IaC）</li>
+<li><b>OIDC</b>＝GitHubの「身元証明書」でAWSにログインする方式。漏れると危険な長期の鍵を置かない</li></ul></div>
 </div></div>
 </section>"""
 
